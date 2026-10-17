@@ -1,6 +1,7 @@
 // Android loads the exported functions directly from the shared library. The loader's
-// create-info links supply the next layer's entry points; ordinary commands keep using
-// those entry points without an extra wrapper in this layer.
+// create-info links supply the next layer's entry points; commands this layer does not
+// hook go straight to them.
+#include "hooks.h"
 #include "state.h"
 #include <vulkan/vk_layer.h>
 #include <cstring>
@@ -9,8 +10,6 @@
 #include <new>
 #include <unordered_map>
 #include <utility>
-
-#define PPT_EXPORT extern "C" __attribute__((visibility("default")))
 
 using namespace ppt;
 
@@ -162,13 +161,29 @@ PPT_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(V
     return record->next.EnumerateDeviceExtensionProperties(physicalDevice, name, count, properties);
 }
 
+static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction next) {
+    if (!next) return nullptr;
+    static const struct {
+        const char* name;
+        PFN_vkVoidFunction hook;
+    } entries[] = {
+        {"vkGetDeviceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr)},
+        {"vkDestroyDevice", reinterpret_cast<PFN_vkVoidFunction>(destroyDevice)},
+        {"vkAllocateCommandBuffers", reinterpret_cast<PFN_vkVoidFunction>(allocateCommandBuffers)},
+        {"vkFreeCommandBuffers", reinterpret_cast<PFN_vkVoidFunction>(freeCommandBuffers)},
+        {"vkDestroyCommandPool", reinterpret_cast<PFN_vkVoidFunction>(destroyCommandPool)},
+    };
+    for (const auto& entry : entries) {
+        if (!std::strcmp(name, entry.name)) return entry.hook;
+    }
+    return next;
+}
+
 PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* name) {
     if (!device || !name) return nullptr;
     auto* record = findDevice(dispatchKey(device));
     if (!record) return nullptr;
-    if (!std::strcmp(name, "vkGetDeviceProcAddr")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
-    if (!std::strcmp(name, "vkDestroyDevice")) return reinterpret_cast<PFN_vkVoidFunction>(destroyDevice);
-    return record->getProcAddr(device, name);
+    return deviceProcAddr(name, record->getProcAddr(device, name));
 }
 
 PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name) {
@@ -181,11 +196,10 @@ PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInst
     if (!instance) return nullptr;
     ENTRY("vkCreateDevice", createDevice);
     ENTRY("vkDestroyInstance", destroyInstance);
-    ENTRY("vkDestroyDevice", destroyDevice);
-    ENTRY("vkGetDeviceProcAddr", vkGetDeviceProcAddr);
     ENTRY("vkEnumerateDeviceLayerProperties", vkEnumerateDeviceLayerProperties);
     ENTRY("vkEnumerateDeviceExtensionProperties", vkEnumerateDeviceExtensionProperties);
 #undef ENTRY
     auto* record = findInstance(instance);
-    return record ? record->getProcAddr(instance, name) : nullptr;
+    if (!record) return nullptr;
+    return deviceProcAddr(name, record->getProcAddr(instance, name));
 }
