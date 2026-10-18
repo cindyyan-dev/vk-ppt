@@ -123,7 +123,7 @@ VkResult enumerateLayer(uint32_t* count, VkLayerProperties* properties) {
     std::strcpy(layer.layerName, kLayerName);
     layer.specVersion = VK_API_VERSION_1_1;
     layer.implementationVersion = 1;
-    std::strcpy(layer.description, "Android Vulkan forwarding layer");
+    std::strcpy(layer.description, "Counts primitives per draw");
     *properties = layer;
     *count = 1;
     return VK_SUCCESS;
@@ -172,6 +172,17 @@ static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction ne
         {"vkAllocateCommandBuffers", reinterpret_cast<PFN_vkVoidFunction>(allocateCommandBuffers)},
         {"vkFreeCommandBuffers", reinterpret_cast<PFN_vkVoidFunction>(freeCommandBuffers)},
         {"vkDestroyCommandPool", reinterpret_cast<PFN_vkVoidFunction>(destroyCommandPool)},
+        {"vkBeginCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(beginCommandBuffer)},
+        {"vkResetCommandBuffer", reinterpret_cast<PFN_vkVoidFunction>(resetCommandBuffer)},
+        {"vkResetCommandPool", reinterpret_cast<PFN_vkVoidFunction>(resetCommandPool)},
+        {"vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(createGraphicsPipelines)},
+        {"vkDestroyPipeline", reinterpret_cast<PFN_vkVoidFunction>(destroyPipeline)},
+        {"vkCmdBindPipeline", reinterpret_cast<PFN_vkVoidFunction>(cmdBindPipeline)},
+        {"vkCmdDraw", reinterpret_cast<PFN_vkVoidFunction>(cmdDraw)},
+        {"vkCmdDrawIndexed", reinterpret_cast<PFN_vkVoidFunction>(cmdDrawIndexed)},
+        {"vkCmdSetPrimitiveTopology", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopology)},
+        {"vkCmdSetPrimitiveTopologyEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopologyEXT)},
+        {"vkCmdBindShadersEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdBindShadersEXT)},
     };
     for (const auto& entry : entries) {
         if (!std::strcmp(name, entry.name)) return entry.hook;
