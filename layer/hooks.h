@@ -38,5 +38,9 @@ VKAPI_ATTR void VKAPI_CALL cmdBindIndexBuffer2(VkCommandBuffer buffer, VkBuffer 
         VkDeviceSize size, VkIndexType indexType);
 VKAPI_ATTR void VKAPI_CALL cmdBindIndexBuffer2KHR(VkCommandBuffer buffer, VkBuffer indexBuffer, VkDeviceSize offset,
         VkDeviceSize size, VkIndexType indexType);
+VKAPI_ATTR VkResult VKAPI_CALL queueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence);
+VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence);
+VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence);
+VKAPI_ATTR VkResult VKAPI_CALL queuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info);
 
 }

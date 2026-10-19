@@ -223,6 +223,10 @@ static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction ne
         {"vkCmdBindIndexBuffer", reinterpret_cast<PFN_vkVoidFunction>(cmdBindIndexBuffer)},
         {"vkCmdBindIndexBuffer2", reinterpret_cast<PFN_vkVoidFunction>(cmdBindIndexBuffer2)},
         {"vkCmdBindIndexBuffer2KHR", reinterpret_cast<PFN_vkVoidFunction>(cmdBindIndexBuffer2KHR)},
+        {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit)},
+        {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2)},
+        {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2KHR)},
+        {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(queuePresentKHR)},
     };
     for (const auto& entry : entries) {
         if (!std::strcmp(name, entry.name)) {
