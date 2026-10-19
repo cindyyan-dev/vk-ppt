@@ -109,5 +109,6 @@ template <typename Handle> void* dispatchKey(Handle handle) {
 extern std::mutex stateMutex;
 DeviceWrapper* findDevice(void* key);
 void keepCapturedDraws(DeviceWrapper* device, VkCommandBuffer buffer, CommandBufferWrapper::Recording& recording);
+void writeCsv(std::vector<CapturedBuffer>& buffers, uint64_t frame);
 
 }

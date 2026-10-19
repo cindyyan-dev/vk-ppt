@@ -106,6 +106,7 @@ static void frameBoundary(DeviceWrapper* device) {
             size_t draws = 0;
             for (const auto& captured : finished) draws += captured.draws.size();
             platform::logInfo("frame %" PRIu64 ": captured %zu draws in %zu command buffers", finishedFrame, draws, finished.size());
+            writeCsv(finished, finishedFrame);
         }
     } catch (const std::bad_alloc&) {
         platform::logError("frame boundary skipped: out of memory");
