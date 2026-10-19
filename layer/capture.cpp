@@ -102,12 +102,13 @@ static FinishedCapture takeCapture(DeviceWrapper* device, const std::lock_guard<
     return capture;
 }
 
-static void finishCapture(const FinishedCapture& capture) {
+static void finishCapture(FinishedCapture& capture) {
     size_t draws = 0;
     for (const auto& captured : capture.buffers) {
         draws += captured.draws.size();
     }
     platform::logInfo("frame %" PRIu64 ": captured %zu draws in %zu command buffers", capture.frame, draws, capture.buffers.size());
+    writeCsv(capture.buffers, capture.frame);
 }
 
 // Each present ends a frame. The first one only records the trigger's

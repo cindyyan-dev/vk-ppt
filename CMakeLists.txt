@@ -11,7 +11,7 @@ if(NOT VULKAN_HEADERS)
   message(FATAL_ERROR "Set VULKAN_HEADERS to a Vulkan-Headers include directory")
 endif()
 
-add_library(VkLayer_ppt SHARED layer/entry.cpp layer/draw.cpp layer/track.cpp layer/capture.cpp layer/platform.cpp)
+add_library(VkLayer_ppt SHARED layer/entry.cpp layer/draw.cpp layer/track.cpp layer/capture.cpp layer/csv.cpp layer/platform.cpp)
 target_include_directories(VkLayer_ppt PRIVATE "${VULKAN_HEADERS}")
 target_link_libraries(VkLayer_ppt PRIVATE log)
 target_compile_definitions(VkLayer_ppt PRIVATE VK_NO_PROTOTYPES)
