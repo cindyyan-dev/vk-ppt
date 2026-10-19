@@ -41,7 +41,12 @@ VKAPI_ATTR void VKAPI_CALL freeCommandBuffers(VkDevice device, VkCommandPool poo
     if (!record) return;
     {
         std::lock_guard<std::mutex> guard(stateMutex);
-        for (uint32_t i = 0; i < count; ++i) record->commandBuffers.erase(buffers[i]);
+        for (uint32_t i = 0; i < count; ++i) {
+            auto it = record->commandBuffers.find(buffers[i]);
+            if (it == record->commandBuffers.end()) continue;
+            keepCapturedDraws(record, it->first, it->second->recording);
+            record->commandBuffers.erase(it);
+        }
     }
     record->next.FreeCommandBuffers(device, pool, count, buffers);
 }
@@ -53,8 +58,12 @@ VKAPI_ATTR void VKAPI_CALL destroyCommandPool(VkDevice device, VkCommandPool poo
     {
         std::lock_guard<std::mutex> guard(stateMutex);
         for (auto it = record->commandBuffers.begin(); it != record->commandBuffers.end();) {
-            if (it->second->pool == pool) it = record->commandBuffers.erase(it);
-            else ++it;
+            if (it->second->pool == pool) {
+                keepCapturedDraws(record, it->first, it->second->recording);
+                it = record->commandBuffers.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     record->next.DestroyCommandPool(device, pool, allocator);
@@ -69,7 +78,10 @@ VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
         std::lock_guard<std::mutex> guard(stateMutex);
         auto it = device->commandBuffers.find(buffer);
         if (it != device->commandBuffers.end()) {
-            it->second->recording.clear();
+            auto& recording = it->second->recording;
+            keepCapturedDraws(device, buffer, recording);
+            recording.clear();
+            recording.captured = device->capturing;
         }
     }
     return result;
@@ -82,7 +94,10 @@ VKAPI_ATTR VkResult VKAPI_CALL resetCommandBuffer(VkCommandBuffer buffer, VkComm
     if (result == VK_SUCCESS) {
         std::lock_guard<std::mutex> guard(stateMutex);
         auto it = device->commandBuffers.find(buffer);
-        if (it != device->commandBuffers.end()) it->second->recording.clear();
+        if (it != device->commandBuffers.end()) {
+            keepCapturedDraws(device, buffer, it->second->recording);
+            it->second->recording.clear();
+        }
     }
     return result;
 }
@@ -96,6 +111,7 @@ VKAPI_ATTR VkResult VKAPI_CALL resetCommandPool(VkDevice handle, VkCommandPool p
         std::lock_guard<std::mutex> guard(stateMutex);
         for (auto& entry : device->commandBuffers) {
             if (entry.second->pool == pool) {
+                keepCapturedDraws(device, entry.first, entry.second->recording);
                 entry.second->recording.clear();
             }
         }
@@ -108,12 +124,13 @@ static void recordDraw(DeviceWrapper* device, VkCommandBuffer buffer, uint32_t c
     auto it = device->commandBuffers.find(buffer);
     if (it == device->commandBuffers.end()) return;
     auto& recording = it->second->recording;
-    if (!recording.drawCountsComplete) return;
+    if (!recording.captured || !recording.drawsComplete) return;
     auto topology = recording.assembly.topologyIsDynamic ? recording.dynamicTopology : recording.assembly.topology;
     try {
-        recording.drawPrimitiveCounts.push_back(primitiveCount(topology, count, instanceCount, indexed && recording.assembly.mayRestart));
+        recording.draws.push_back({indexed, topology, count, instanceCount,
+            primitiveCount(topology, count, instanceCount, indexed && recording.assembly.mayRestart)});
     } catch (const std::bad_alloc&) {
-        recording.drawCountsComplete = false;
+        recording.drawsComplete = false;
     }
 }
 

@@ -183,6 +183,10 @@ static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction ne
         {"vkCmdSetPrimitiveTopology", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopology)},
         {"vkCmdSetPrimitiveTopologyEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopologyEXT)},
         {"vkCmdBindShadersEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdBindShadersEXT)},
+        {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit)},
+        {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2)},
+        {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2KHR)},
+        {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(queuePresentKHR)},
     };
     for (const auto& entry : entries) {
         if (!std::strcmp(name, entry.name)) return entry.hook;
