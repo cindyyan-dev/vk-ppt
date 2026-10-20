@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import time
 
@@ -99,6 +100,64 @@ def launch(serial, package, activity):
     log("launched %s/%s" % (package, activity))
 
 
+def pull(serial, package, remote, local):
+    if remote.startswith("/data/"):
+        r = subprocess.run(["adb", "-s", serial, "exec-out", "run-as", package, "cat", remote], capture_output=True)
+        if r.returncode != 0 or not r.stdout:
+            raise SystemExit("cannot read %s through run-as %s" % (remote, package))
+        with open(local, "wb") as f:
+            f.write(r.stdout)
+    else:
+        adb(serial, "pull", remote, local)
+
+
+def capture(serial, package, tag, timeout=60, outdir=None):
+    outdir = outdir or os.path.join(OUT, "captures")
+    os.makedirs(outdir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    adb(serial, "shell", "log", "-t", "ppt", "-p", "i", "trigger " + stamp)
+    adb(serial, "shell", "setprop", "debug.ppt.trigger", stamp)
+    deadline = time.time() + timeout
+    found = None
+    while time.time() < deadline and not found:
+        time.sleep(0.5)
+        lines = adb(serial, "logcat", "-d", "-s", "ppt:I", check=False).splitlines()
+        idx = -1
+        for i, l in enumerate(lines):
+            if "trigger " + stamp in l:
+                idx = i
+        if idx < 0:
+            continue
+        for l in lines[idx:]:
+            m = re.search(r"frame (\d+): wrote \d+ draws to (\S+\.csv)", l)
+            if m:
+                found = m
+    if not found:
+        log("no capture within %ds for %s; last ppt log lines:" % (timeout, tag or package))
+        for l in adb(serial, "logcat", "-d", "-s", "ppt", check=False).splitlines()[-12:]:
+            log("  " + l)
+        return None
+    frame, remote = found.group(1), found.group(2)
+    name = "%s-frame%s" % (tag, frame) if tag else "frame%s" % frame
+    local = os.path.join(outdir, name + ".csv")
+    pull(serial, package, remote, local)
+    log(found.string[found.start():].strip())
+    log("pulled to %s" % local)
+    return local
+
+
+def cmd_capture(args):
+    failed = 0
+    for i in range(args.count):
+        tag = args.tag if args.count == 1 else "%s-%d" % (args.tag, i + 1)
+        if not capture(args.serial, args.package, tag, timeout=args.timeout):
+            failed += 1
+        if i + 1 < args.count:
+            time.sleep(args.interval)
+    if failed:
+        raise SystemExit("%d of %d captures failed" % (failed, args.count))
+
+
 def main():
     p = argparse.ArgumentParser(prog="ppt.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -114,6 +173,15 @@ def main():
     s.add_argument("--serial", required=True)
     s.add_argument("--package", required=True)
     s.set_defaults(fn=cmd_undeploy)
+
+    s = sub.add_parser("capture", help="capture the next frame and pull its CSV")
+    s.add_argument("--serial", required=True)
+    s.add_argument("--package", required=True)
+    s.add_argument("--tag", default="")
+    s.add_argument("--timeout", type=int, default=60)
+    s.add_argument("--count", type=int, default=1)
+    s.add_argument("--interval", type=float, default=2.0)
+    s.set_defaults(fn=cmd_capture)
 
     args = p.parse_args()
     args.fn(args)
