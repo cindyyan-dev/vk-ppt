@@ -76,6 +76,7 @@ static const CsvColumn kColumns[] = {
     {"count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.count); }},
     {"instances", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.instances); }},
     {"prims_arith", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.primitives); }},
+    {"occl_samples", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.visibleSamples); }},
 };
 
 // One row for each draw command in the captured frame, in the order the GPU receives them.
