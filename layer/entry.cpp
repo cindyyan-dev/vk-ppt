@@ -4,12 +4,14 @@
 #include "hooks.h"
 #include "state.h"
 #include <vulkan/vk_layer.h>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 using namespace ppt;
 
@@ -33,6 +35,77 @@ template <typename Info> Info* findLink(const void* next, VkStructureType type) 
         node = reinterpret_cast<Info*>(const_cast<void*>(node->pNext));
     }
     return nullptr;
+}
+
+size_t deviceChainSize(VkStructureType type) {
+    switch (type) {
+    case VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: return sizeof(VkLayerDeviceCreateInfo);
+#include "device_chain_sizes.inc"
+    default: return 0;
+    }
+}
+
+// Owns copies of the known nodes at the front of a pNext chain. The first
+// unknown node and everything after it stay borrowed, as does whatever the
+// copies point to.
+struct ChainClone {
+    std::vector<std::unique_ptr<std::byte[]>> storage;
+    void* head = nullptr;
+    const VkBaseInStructure* rest = nullptr;
+
+    void clone(const void* chain) {
+        storage.clear();
+        head = nullptr;
+        rest = reinterpret_cast<const VkBaseInStructure*>(chain);
+        VkBaseOutStructure* previous = nullptr;
+        for (; rest; rest = rest->pNext) {
+            size_t size = deviceChainSize(rest->sType);
+            if (!size) break;
+            std::unique_ptr<std::byte[]> allocation(new std::byte[size]);
+            std::memcpy(allocation.get(), rest, size);
+            auto* copy = reinterpret_cast<VkBaseOutStructure*>(allocation.get());
+            storage.push_back(std::move(allocation));
+            if (previous) previous->pNext = copy;
+            else head = copy;
+            previous = copy;
+        }
+        if (!previous) head = const_cast<VkBaseInStructure*>(rest);
+    }
+
+    void* find(VkStructureType type) const {
+        for (const auto& allocation : storage) {
+            auto* node = reinterpret_cast<VkBaseOutStructure*>(allocation.get());
+            if (node->sType == type) return node;
+        }
+        return nullptr;
+    }
+
+    const void* findUncopied(VkStructureType type) const {
+        for (auto* node = rest; node; node = node->pNext) {
+            if (node->sType == type) return node;
+        }
+        return nullptr;
+    }
+};
+
+bool enablePreciseOcclusion(VkDeviceCreateInfo& info, const ChainClone& chain,
+        VkPhysicalDeviceFeatures& features, bool supported) {
+    // A Features2 we could not copy must not be modified, and pEnabledFeatures
+    // must not be added next to it: leave the application's request as is.
+    if (auto* borrowed = static_cast<const VkPhysicalDeviceFeatures2*>(
+            chain.findUncopied(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2))) {
+        return borrowed->features.occlusionQueryPrecise;
+    }
+    auto* features2 = static_cast<VkPhysicalDeviceFeatures2*>(
+        chain.find(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2));
+    if (!features2) {
+        if (info.pEnabledFeatures) features = *info.pEnabledFeatures;
+        info.pEnabledFeatures = &features;
+    }
+    auto& requested = features2 ? features2->features : features;
+    // Only ever add the feature; never clear what the application asked for.
+    if (supported) requested.occlusionQueryPrecise = VK_TRUE;
+    return requested.occlusionQueryPrecise;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo* info,
@@ -84,8 +157,38 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
     if (!parent) return VK_ERROR_INITIALIZATION_FAILED;
     auto create = reinterpret_cast<PFN_vkCreateDevice>(getInstanceProcAddr(parent->handle, "vkCreateDevice"));
     if (!create) return VK_ERROR_INITIALIZATION_FAILED;
-    link->u.pLayerInfo = link->u.pLayerInfo->pNext;
-    VkResult result = create(physicalDevice, info, allocator, device);
+    auto getFeatures = parent->next.GetPhysicalDeviceFeatures;
+    if (!getFeatures) return VK_ERROR_INITIALIZATION_FAILED;
+    VkPhysicalDeviceFeatures supported{};
+    getFeatures(physicalDevice, &supported);
+    for (auto* node = reinterpret_cast<const VkBaseInStructure*>(info->pNext); node; node = node->pNext) {
+        if (node->sType != VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO) continue;
+        auto* group = reinterpret_cast<const VkDeviceGroupDeviceCreateInfo*>(node);
+        for (uint32_t i = 0; i < group->physicalDeviceCount; ++i) {
+            VkPhysicalDeviceFeatures member{};
+            getFeatures(group->pPhysicalDevices[i], &member);
+            supported.occlusionQueryPrecise &= member.occlusionQueryPrecise;
+        }
+    }
+    VkResult result;
+    try {
+        VkDeviceCreateInfo createInfo = *info;
+        VkPhysicalDeviceFeatures features{};
+        ChainClone chain;
+        chain.clone(info->pNext);
+        createInfo.pNext = chain.head;
+        enablePreciseOcclusion(createInfo, chain, features, supported.occlusionQueryPrecise);
+        // Advance the loader's cursor and its copy, if the link node was copied.
+        auto* preparedLink = findLink<VkLayerDeviceCreateInfo>(createInfo.pNext,
+            VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO);
+        auto* nextLink = link->u.pLayerInfo->pNext;
+        link->u.pLayerInfo = nextLink;
+        preparedLink->u.pLayerInfo = nextLink;
+        result = create(physicalDevice, &createInfo, allocator, device);
+    } catch (const std::bad_alloc&) {
+        *device = VK_NULL_HANDLE;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     if (result != VK_SUCCESS) return result;
     DeviceFns next;
 #define X(name) next.name = reinterpret_cast<PFN_vk##name>(getDeviceProcAddr(*device, "vk" #name));
