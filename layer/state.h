@@ -12,7 +12,8 @@ namespace ppt {
 
 // Filled once when the instance or device is created,
 // not looked up by name on every call.
-#define PPT_INSTANCE_FUNCS(X) X(DestroyInstance) X(EnumerateDeviceExtensionProperties)
+#define PPT_INSTANCE_FUNCS(X) X(DestroyInstance) X(EnumerateDeviceExtensionProperties) \
+    X(GetPhysicalDeviceFeatures)
 #define PPT_DEVICE_FUNCS(X) \
     X(DestroyDevice) X(AllocateCommandBuffers) X(FreeCommandBuffers) X(DestroyCommandPool) \
     X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
