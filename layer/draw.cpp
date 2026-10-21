@@ -1,4 +1,5 @@
 #include "hooks.h"
+#include "platform.h"
 #include "state.h"
 #include <new>
 #include <utility>
@@ -65,15 +66,60 @@ VKAPI_ATTR void VKAPI_CALL destroyCommandPool(VkDevice device, VkCommandPool poo
                 ++it;
             }
         }
+        record->measurableCommandPools.erase(pool);
     }
     record->next.DestroyCommandPool(device, pool, allocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createCommandPool(VkDevice handle, const VkCommandPoolCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkCommandPool* pool) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = device->next.CreateCommandPool(handle, info, allocator, pool);
+    if (result != VK_SUCCESS || (info->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT) ||
+        info->queueFamilyIndex >= device->queueFamilies.size() ||
+        !(device->queueFamilies[info->queueFamilyIndex].queueFlags & VK_QUEUE_GRAPHICS_BIT)) return result;
+    try {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->measurableCommandPools.insert(*pool);
+    } catch (const std::bad_alloc&) {
+        platform::logError("one command pool will not be measured: out of memory");
+    }
+    return result;
+}
+
+static VkQueryPool createOcclusionPool(DeviceWrapper* device, uint32_t capacity) {
+    VkQueryPoolCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_OCCLUSION;
+    info.queryCount = capacity;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    if (device->next.CreateQueryPool(device->handle, &info, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return pool;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
         const VkCommandBufferBeginInfo* info) {
     auto* device = findDevice(dispatchKey(buffer));
     if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    bool measure = false;
+    uint32_t capacity = 0;
+    {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        auto it = device->commandBuffers.find(buffer);
+        // No queries in a protected command buffer, and none in a
+        // simultaneous-use one: copies running at once would share the slots.
+        measure = it != device->commandBuffers.end() && device->capturing && device->occlusionQueryPrecise &&
+            device->measurableCommandPools.count(it->second->pool) &&
+            !(info && (info->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT));
+        capacity = device->queryCapacity;
+    }
+    UniqueVkQueryPool pool = VK_NULL_HANDLE;
+    if (measure) {
+        pool = {createOcclusionPool(device, capacity), VkQueryPoolDeleter{device->next.DestroyQueryPool, device->handle}};
+    }
     VkResult result = device->next.BeginCommandBuffer(buffer, info);
+    VkQueryPool resetPool = VK_NULL_HANDLE;
     if (result == VK_SUCCESS) {
         std::lock_guard<std::mutex> guard(stateMutex);
         auto it = device->commandBuffers.find(buffer);
@@ -82,8 +128,18 @@ VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
             keepCapturedDraws(device, buffer, recording);
             recording.clear();
             recording.captured = device->capturing;
+            if (recording.captured && pool) {
+                try {
+                    device->layerQueryPools.push_back(std::move(pool));
+                    recording.queryPool = resetPool = device->layerQueryPools.back().get();
+                    recording.queryCapacity = capacity;
+                } catch (const std::bad_alloc&) {
+                    platform::logError("recorded one command buffer without queries: out of memory");
+                }
+            }
         }
     }
+    if (resetPool) device->next.CmdResetQueryPool(buffer, resetPool, 0, capacity);
     return result;
 }
 
@@ -119,35 +175,60 @@ VKAPI_ATTR VkResult VKAPI_CALL resetCommandPool(VkDevice handle, VkCommandPool p
     return result;
 }
 
-static void recordDraw(DeviceWrapper* device, VkCommandBuffer buffer, uint32_t count, uint32_t instanceCount, bool indexed) {
+namespace {
+
+struct DrawQuery {
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint32_t slot = 0;
+};
+
+} // namespace
+
+// Returns the query to wrap the draw in, or no pool if the draw is not measured.
+static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffer, uint32_t count, uint32_t instanceCount, bool indexed) {
     std::lock_guard<std::mutex> guard(stateMutex);
     auto it = device->commandBuffers.find(buffer);
-    if (it == device->commandBuffers.end()) return;
+    if (it == device->commandBuffers.end()) return {};
     auto& recording = it->second->recording;
-    if (!recording.captured || !recording.drawsComplete) return;
+    if (!recording.captured || !recording.drawsComplete) return {};
     auto topology = recording.assembly.topologyIsDynamic ? recording.dynamicTopology : recording.assembly.topology;
+    DrawQuery query;
+    if (recording.queryPool && recording.inSingleViewPass && !recording.appOcclusionActive) {
+        if (recording.queriesUsed < recording.queryCapacity) {
+            query = {recording.queryPool, recording.queriesUsed++};
+        } else {
+            device->queriesRanOut = true;
+        }
+    }
     try {
         recording.draws.push_back({indexed, topology, count, instanceCount,
-            primitiveCount(topology, count, instanceCount, indexed && recording.assembly.mayRestart)});
+            primitiveCount(topology, count, instanceCount, indexed && recording.assembly.mayRestart),
+            query.pool ? std::optional<uint32_t>(query.slot) : std::nullopt, std::nullopt});
     } catch (const std::bad_alloc&) {
         recording.drawsComplete = false;
+        return {};
     }
+    return query;
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdDraw(VkCommandBuffer buffer, uint32_t vertices, uint32_t instanceCount,
         uint32_t firstVertex, uint32_t firstInstance) {
     auto* device = findDevice(dispatchKey(buffer));
     if (!device) return;
-    recordDraw(device, buffer, vertices, instanceCount, false);
+    DrawQuery query = recordDrawAndQuery(device, buffer, vertices, instanceCount, false);
+    if (query.pool) device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
     device->next.CmdDraw(buffer, vertices, instanceCount, firstVertex, firstInstance);
+    if (query.pool) device->next.CmdEndQuery(buffer, query.pool, query.slot);
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdDrawIndexed(VkCommandBuffer buffer, uint32_t indices, uint32_t instanceCount,
         uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance) {
     auto* device = findDevice(dispatchKey(buffer));
     if (!device) return;
-    recordDraw(device, buffer, indices, instanceCount, true);
+    DrawQuery query = recordDrawAndQuery(device, buffer, indices, instanceCount, true);
+    if (query.pool) device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
     device->next.CmdDrawIndexed(buffer, indices, instanceCount, firstIndex, vertexOffset, firstInstance);
+    if (query.pool) device->next.CmdEndQuery(buffer, query.pool, query.slot);
 }
 
 }

@@ -1,6 +1,7 @@
 #include "hooks.h"
 #include "platform.h"
 #include "state.h"
+#include <algorithm>
 #include <cinttypes>
 #include <new>
 #include <utility>
@@ -13,7 +14,8 @@ namespace ppt {
 void keepCapturedDraws(DeviceWrapper* device, VkCommandBuffer buffer, CommandBufferWrapper::Recording& recording) {
     try {
         if (recording.captured && recording.submitted) {
-            device->capturedBuffers.push_back({buffer, recording.submitSerial, std::move(recording.draws), recording.drawsComplete});
+            device->capturedBuffers.push_back({buffer, recording.submitSerial, std::move(recording.draws),
+                recording.drawsComplete, recording.queryPool, recording.queriesUsed});
         }
     } catch (const std::bad_alloc&) {
         platform::logError("dropped the draws of one command buffer: out of memory");
@@ -65,6 +67,24 @@ VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2KHR(VkQueue queue, uint32_t count, co
     return result;
 }
 
+static void readVisibleSamples(DeviceWrapper* device, CapturedBuffer& captured) {
+    if (!captured.queryPool || !captured.queriesUsed) return;
+    std::vector<uint64_t> results;
+    try {
+        results.resize(2 * size_t(captured.queriesUsed));
+    } catch (const std::bad_alloc&) {
+        platform::logError("no visible samples for one command buffer: out of memory");
+        return;
+    }
+    VkResult result = device->next.GetQueryPoolResults(device->handle, captured.queryPool, 0, captured.queriesUsed,
+        results.size() * sizeof(uint64_t), results.data(), 2 * sizeof(uint64_t),
+        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (result != VK_SUCCESS && result != VK_NOT_READY) return;
+    for (auto& draw : captured.draws) {
+        if (draw.querySlot && results[2 * *draw.querySlot + 1]) draw.visibleSamples = results[2 * *draw.querySlot];
+    }
+}
+
 // Each present ends a frame. The first one only records the trigger's
 // value, so a value left from an earlier run does not start a capture.
 static void frameBoundary(DeviceWrapper* device) {
@@ -73,6 +93,7 @@ static void frameBoundary(DeviceWrapper* device) {
         std::vector<CapturedBuffer> finished;
         bool finishing = false;
         uint64_t finishedFrame = 0;
+        bool ranOut = false;
         bool starting = false;
         uint64_t startedFrame = 0;
         {
@@ -88,6 +109,9 @@ static void frameBoundary(DeviceWrapper* device) {
                 finishing = true;
                 finishedFrame = device->captureFrame;
                 device->capturing = false;
+                ranOut = device->queriesRanOut;
+                if (ranOut) device->queryCapacity = std::min<uint32_t>(device->queryCapacity * 2, 1u << 16);
+                device->queriesRanOut = false;
             }
             if (!device->triggerSeen) {
                 device->triggerSeen = true;
@@ -106,6 +130,14 @@ static void frameBoundary(DeviceWrapper* device) {
             size_t draws = 0;
             for (const auto& captured : finished) draws += captured.draws.size();
             platform::logInfo("frame %" PRIu64 ": captured %zu draws in %zu command buffers", finishedFrame, draws, finished.size());
+            bool queried = false;
+            for (const auto& captured : finished) queried = queried || captured.queriesUsed;
+            if (queried) {
+                VkResult idle = device->next.DeviceWaitIdle(device->handle);
+                if (idle != VK_SUCCESS) platform::logError("vkDeviceWaitIdle returned %d", idle);
+            }
+            for (auto& captured : finished) readVisibleSamples(device, captured);
+            if (ranOut) platform::logInfo("frame %" PRIu64 ": some draws had no query slot", finishedFrame);
             writeCsv(finished, finishedFrame);
         }
     } catch (const std::bad_alloc&) {

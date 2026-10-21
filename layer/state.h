@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ppt {
@@ -13,13 +14,18 @@ namespace ppt {
 // Filled once when the instance or device is created,
 // not looked up by name on every call.
 #define PPT_INSTANCE_FUNCS(X) X(DestroyInstance) X(EnumerateDeviceExtensionProperties) \
-    X(GetPhysicalDeviceFeatures)
+    X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceQueueFamilyProperties)
 #define PPT_DEVICE_FUNCS(X) \
     X(DestroyDevice) X(AllocateCommandBuffers) X(FreeCommandBuffers) X(DestroyCommandPool) \
     X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdDraw) X(CmdDrawIndexed) \
     X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveTopologyEXT) X(CmdBindShadersEXT) \
-    X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR)
+    X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR) \
+    X(CreateRenderPass) X(CreateRenderPass2) X(CreateRenderPass2KHR) X(DestroyRenderPass) \
+    X(CmdBeginRenderPass) X(CmdBeginRenderPass2) X(CmdBeginRenderPass2KHR) \
+    X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdEndRenderPass2KHR) \
+    X(CreateCommandPool) X(DeviceWaitIdle) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
+    X(CmdResetQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT)
 
 struct InstanceFns {
 #define X(name) PFN_vk##name name = nullptr;
@@ -47,7 +53,18 @@ struct DrawRecord {
     uint32_t count;
     uint32_t instances;
     std::optional<uint64_t> primitives;
+    std::optional<uint32_t> querySlot;
+    std::optional<uint64_t> visibleSamples;
 };
+
+struct VkQueryPoolDeleter {
+    PFN_vkDestroyQueryPool pfn;
+    VkDevice device;
+    void operator()(VkQueryPool pool) const {
+        pfn(device, pool, nullptr);
+    }
+};
+using UniqueVkQueryPool = std::unique_ptr<VkQueryPool_T, VkQueryPoolDeleter>;
 
 struct CommandBufferWrapper {
     struct Recording {
@@ -58,6 +75,11 @@ struct CommandBufferWrapper {
         uint64_t submitSerial = 0;
         std::vector<DrawRecord> draws;
         bool drawsComplete = true;
+        bool inSingleViewPass = false;
+        bool appOcclusionActive = false;
+        VkQueryPool queryPool = VK_NULL_HANDLE;
+        uint32_t queryCapacity = 0;
+        uint32_t queriesUsed = 0;
 
         void clear() {
             assembly = {};
@@ -67,6 +89,11 @@ struct CommandBufferWrapper {
             submitSerial = 0;
             draws.clear();
             drawsComplete = true;
+            inSingleViewPass = false;
+            appOcclusionActive = false;
+            queryPool = VK_NULL_HANDLE;
+            queryCapacity = 0;
+            queriesUsed = 0;
         }
     };
 
@@ -81,15 +108,23 @@ struct CapturedBuffer {
     uint64_t submitSerial;
     std::vector<DrawRecord> draws;
     bool complete;
+    VkQueryPool queryPool;
+    uint32_t queriesUsed;
 };
 
 struct DeviceWrapper {
+    VkDevice handle;
     // Forward function lookups to the next layer.
     PFN_vkGetDeviceProcAddr getProcAddr;
     DeviceFns next;
     // Key by the full handle: command buffers share the device's dispatch table.
     std::unordered_map<VkCommandBuffer, std::unique_ptr<CommandBufferWrapper>> commandBuffers;
     std::unordered_map<VkPipeline, InputAssembly> pipelines;
+    // Render passes created without multiview. A query inside a multiview
+    // subpass takes one slot per view, so draws are measured only inside
+    // instances of these render passes.
+    std::unordered_set<VkRenderPass> singleViewRenderPasses;
+    bool occlusionQueryPrecise = false;
     uint64_t frame = 0;
     bool capturing = false;
     uint64_t captureFrame = 0;
@@ -97,8 +132,14 @@ struct DeviceWrapper {
     std::string lastTrigger;
     uint64_t submitSerial = 0;
     std::vector<CapturedBuffer> capturedBuffers;
-    DeviceWrapper(PFN_vkGetDeviceProcAddr vkGetProcAddr, const DeviceFns& vkNext)
-        : getProcAddr(vkGetProcAddr), next(vkNext) {}
+    std::vector<UniqueVkQueryPool> layerQueryPools;
+    uint32_t queryCapacity = 1024;
+    bool queriesRanOut = false;
+    std::unordered_set<VkQueryPool> appNonOcclusionPools;
+    std::vector<VkQueueFamilyProperties> queueFamilies;
+    std::unordered_set<VkCommandPool> measurableCommandPools;
+    DeviceWrapper(VkDevice vkHandle, PFN_vkGetDeviceProcAddr vkGetProcAddr, const DeviceFns& vkNext)
+        : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
 };
 
 // A physical device shares its instance's dispatch table. Key by that table so

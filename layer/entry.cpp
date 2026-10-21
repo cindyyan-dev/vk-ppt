@@ -171,13 +171,14 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
         }
     }
     VkResult result;
+    bool occlusionQueryPrecise;
     try {
         VkDeviceCreateInfo createInfo = *info;
         VkPhysicalDeviceFeatures features{};
         ChainClone chain;
         chain.clone(info->pNext);
         createInfo.pNext = chain.head;
-        enablePreciseOcclusion(createInfo, chain, features, supported.occlusionQueryPrecise);
+        occlusionQueryPrecise = enablePreciseOcclusion(createInfo, chain, features, supported.occlusionQueryPrecise);
         // Advance the loader's cursor and its copy, if the link node was copied.
         auto* preparedLink = findLink<VkLayerDeviceCreateInfo>(createInfo.pNext,
             VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO);
@@ -195,7 +196,16 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
     PPT_DEVICE_FUNCS(X)
 #undef X
     try {
-        auto record = std::make_unique<DeviceWrapper>(getDeviceProcAddr, next);
+        auto record = std::make_unique<DeviceWrapper>(*device, getDeviceProcAddr, next);
+        record->occlusionQueryPrecise = occlusionQueryPrecise;
+        auto getFamilies = parent->next.GetPhysicalDeviceQueueFamilyProperties;
+        if (occlusionQueryPrecise && getFamilies) {
+            uint32_t count = 0;
+            getFamilies(physicalDevice, &count, nullptr);
+            record->queueFamilies.resize(count);
+            getFamilies(physicalDevice, &count, record->queueFamilies.data());
+            record->queueFamilies.resize(count);
+        }
         std::lock_guard<std::mutex> guard(stateMutex);
         devices.emplace(dispatchKey(*device), std::move(record));
     } catch (const std::bad_alloc&) {
@@ -216,6 +226,8 @@ VKAPI_ATTR void VKAPI_CALL destroyDevice(VkDevice device, const VkAllocationCall
         record = std::move(it->second);
         devices.erase(it);
     }
+    // Before DestroyDevice: the pools are children of the device.
+    record->layerQueryPools.clear();
     record->next.DestroyDevice(device, allocator);
 }
 
@@ -226,7 +238,7 @@ VkResult enumerateLayer(uint32_t* count, VkLayerProperties* properties) {
     std::strcpy(layer.layerName, kLayerName);
     layer.specVersion = VK_API_VERSION_1_1;
     layer.implementationVersion = 1;
-    std::strcpy(layer.description, "Counts primitives per draw");
+    std::strcpy(layer.description, "Per-draw primitive counts and visible samples");
     *properties = layer;
     *count = 1;
     return VK_SUCCESS;
@@ -290,6 +302,23 @@ static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction ne
         {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2)},
         {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(queueSubmit2KHR)},
         {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(queuePresentKHR)},
+        {"vkCreateRenderPass", reinterpret_cast<PFN_vkVoidFunction>(createRenderPass)},
+        {"vkCreateRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(createRenderPass2)},
+        {"vkCreateRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(createRenderPass2KHR)},
+        {"vkDestroyRenderPass", reinterpret_cast<PFN_vkVoidFunction>(destroyRenderPass)},
+        {"vkCmdBeginRenderPass", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginRenderPass)},
+        {"vkCmdBeginRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginRenderPass2)},
+        {"vkCmdBeginRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginRenderPass2KHR)},
+        {"vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(cmdEndRenderPass)},
+        {"vkCmdEndRenderPass2", reinterpret_cast<PFN_vkVoidFunction>(cmdEndRenderPass2)},
+        {"vkCmdEndRenderPass2KHR", reinterpret_cast<PFN_vkVoidFunction>(cmdEndRenderPass2KHR)},
+        {"vkCreateCommandPool", reinterpret_cast<PFN_vkVoidFunction>(createCommandPool)},
+        {"vkCreateQueryPool", reinterpret_cast<PFN_vkVoidFunction>(createQueryPool)},
+        {"vkDestroyQueryPool", reinterpret_cast<PFN_vkVoidFunction>(destroyQueryPool)},
+        {"vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginQuery)},
+        {"vkCmdEndQuery", reinterpret_cast<PFN_vkVoidFunction>(cmdEndQuery)},
+        {"vkCmdBeginQueryIndexedEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginQueryIndexedEXT)},
+        {"vkCmdEndQueryIndexedEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdEndQueryIndexedEXT)},
     };
     for (const auto& entry : entries) {
         if (!std::strcmp(name, entry.name)) return entry.hook;

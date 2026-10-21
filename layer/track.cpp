@@ -82,4 +82,178 @@ VKAPI_ATTR void VKAPI_CALL cmdBindShadersEXT(VkCommandBuffer buffer, uint32_t co
     device->next.CmdBindShadersEXT(buffer, count, stages, shaders);
 }
 
+static void recordRenderPass(DeviceWrapper* device, VkRenderPass renderPass, bool multiview) {
+    if (multiview) return;
+    try {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->singleViewRenderPasses.insert(renderPass);
+    } catch (const std::bad_alloc&) {
+        // A render pass left out of the set is treated like a multiview one:
+        // draws inside its instances are not measured.
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass(VkDevice handle, const VkRenderPassCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = device->next.CreateRenderPass(handle, info, allocator, renderPass);
+    if (result != VK_SUCCESS) return result;
+    bool multiview = false;
+    for (auto* node = static_cast<const VkBaseInStructure*>(info->pNext); node; node = node->pNext) {
+        if (node->sType != VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO) continue;
+        auto* views = reinterpret_cast<const VkRenderPassMultiviewCreateInfo*>(node);
+        multiview = views->subpassCount && views->pViewMasks[0];
+    }
+    recordRenderPass(device, *renderPass, multiview);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2(VkDevice handle, const VkRenderPassCreateInfo2* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = device->next.CreateRenderPass2(handle, info, allocator, renderPass);
+    if (result == VK_SUCCESS) recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2KHR(VkDevice handle, const VkRenderPassCreateInfo2* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = device->next.CreateRenderPass2KHR(handle, info, allocator, renderPass);
+    if (result == VK_SUCCESS) recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL destroyRenderPass(VkDevice handle, VkRenderPass renderPass,
+        const VkAllocationCallbacks* allocator) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return;
+    {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->singleViewRenderPasses.erase(renderPass);
+    }
+    device->next.DestroyRenderPass(handle, renderPass, allocator);
+}
+
+// vkCmdBeginRendering is not hooked, so draws inside dynamic rendering
+// never count as inside a single-view render pass.
+static void recordPassInstance(DeviceWrapper* device, VkCommandBuffer buffer, VkRenderPass renderPass) {
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end()) return;
+    cb->second->recording.inSingleViewPass = renderPass && device->singleViewRenderPasses.count(renderPass);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        VkSubpassContents contents) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, info->renderPass);
+    device->next.CmdBeginRenderPass(buffer, info, contents);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        const VkSubpassBeginInfo* subpassBegin) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, info->renderPass);
+    device->next.CmdBeginRenderPass2(buffer, info, subpassBegin);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2KHR(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        const VkSubpassBeginInfo* subpassBegin) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, info->renderPass);
+    device->next.CmdBeginRenderPass2KHR(buffer, info, subpassBegin);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass(VkCommandBuffer buffer) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    device->next.CmdEndRenderPass(buffer);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    device->next.CmdEndRenderPass2(buffer, subpassEnd);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2KHR(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    device->next.CmdEndRenderPass2KHR(buffer, subpassEnd);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createQueryPool(VkDevice handle, const VkQueryPoolCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkQueryPool* pool) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    VkResult result = device->next.CreateQueryPool(handle, info, allocator, pool);
+    if (result != VK_SUCCESS || info->queryType == VK_QUERY_TYPE_OCCLUSION) return result;
+    try {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->appNonOcclusionPools.insert(*pool);
+    } catch (const std::bad_alloc&) {
+        // A pool left out of the set counts as occlusion: the layer then skips
+        // its own query while the app's is active, which is always valid.
+    }
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL destroyQueryPool(VkDevice handle, VkQueryPool pool, const VkAllocationCallbacks* allocator) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) return;
+    {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->appNonOcclusionPools.erase(pool);
+    }
+    device->next.DestroyQueryPool(handle, pool, allocator);
+}
+
+// Occlusion queries of one command buffer must not overlap, so the layer
+// measures no draw while the app's own occlusion query is active.
+static void recordAppQuery(DeviceWrapper* device, VkCommandBuffer buffer, VkQueryPool pool, bool active) {
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end() || device->appNonOcclusionPools.count(pool)) return;
+    cb->second->recording.appOcclusionActive = active;
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordAppQuery(device, buffer, pool, true);
+    device->next.CmdBeginQuery(buffer, pool, query, flags);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordAppQuery(device, buffer, pool, false);
+    device->next.CmdEndQuery(buffer, pool, query);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query,
+        VkQueryControlFlags flags, uint32_t index) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordAppQuery(device, buffer, pool, true);
+    device->next.CmdBeginQueryIndexedEXT(buffer, pool, query, flags, index);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, uint32_t index) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) return;
+    recordAppQuery(device, buffer, pool, false);
+    device->next.CmdEndQueryIndexedEXT(buffer, pool, query, index);
+}
+
 }

@@ -36,5 +36,32 @@ VKAPI_ATTR VkResult VKAPI_CALL queueSubmit(VkQueue queue, uint32_t count, const 
 VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence);
 VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence);
 VKAPI_ATTR VkResult VKAPI_CALL queuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info);
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass(VkDevice handle, const VkRenderPassCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass);
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2(VkDevice handle, const VkRenderPassCreateInfo2* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass);
+VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2KHR(VkDevice handle, const VkRenderPassCreateInfo2* info,
+        const VkAllocationCallbacks* allocator, VkRenderPass* renderPass);
+VKAPI_ATTR void VKAPI_CALL destroyRenderPass(VkDevice handle, VkRenderPass renderPass,
+        const VkAllocationCallbacks* allocator);
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        VkSubpassContents contents);
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        const VkSubpassBeginInfo* subpassBegin);
+VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2KHR(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
+        const VkSubpassBeginInfo* subpassBegin);
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass(VkCommandBuffer buffer);
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd);
+VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2KHR(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd);
+VKAPI_ATTR VkResult VKAPI_CALL createCommandPool(VkDevice handle, const VkCommandPoolCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkCommandPool* pool);
+VKAPI_ATTR VkResult VKAPI_CALL createQueryPool(VkDevice handle, const VkQueryPoolCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkQueryPool* pool);
+VKAPI_ATTR void VKAPI_CALL destroyQueryPool(VkDevice handle, VkQueryPool pool, const VkAllocationCallbacks* allocator);
+VKAPI_ATTR void VKAPI_CALL cmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags);
+VKAPI_ATTR void VKAPI_CALL cmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query);
+VKAPI_ATTR void VKAPI_CALL cmdBeginQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query,
+        VkQueryControlFlags flags, uint32_t index);
+VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, uint32_t index);
 
 }
