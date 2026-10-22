@@ -210,11 +210,15 @@ struct DrawQuery {
     uint32_t slot = 0;
 };
 
+struct IndirectDraw {
+    uint32_t drawCount;
+};
+
 } // namespace
 
 // Returns the query to wrap the draw in, or no pool if the draw is not measured.
 static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffer, uint32_t count, uint32_t instanceCount, bool indexed,
-        std::optional<uint32_t> firstIndex) {
+        std::optional<uint32_t> firstIndex, const IndirectDraw* indirect = nullptr) {
     std::lock_guard<std::mutex> guard(stateMutex);
     auto it = device->commandBuffers.find(buffer);
     if (it == device->commandBuffers.end()) {
@@ -224,20 +228,35 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
     if (!recording.captured || !recording.drawsComplete) {
         return {};
     }
-    auto topology = recording.assembly.topologyIsDynamic ? recording.dynamicTopology : recording.assembly.topology;
+    DrawRecord draw;
+    draw.indexed = indexed;
+    draw.indirect = indirect != nullptr;
+    draw.topology = recording.assembly.topologyIsDynamic ? recording.dynamicTopology : recording.assembly.topology;
+    draw.pipeline = recording.pipeline;
+    draw.indexBuffer = recording.indexBuffer;
+    draw.indexOffset = recording.indexOffset;
+    draw.firstIndex = firstIndex;
+    if (!indirect) {
+        draw.count = count;
+        draw.instances = instanceCount;
+        draw.primitives = primitiveCount(draw.topology, count, instanceCount, indexed && recording.assembly.mayRestart);
+    } else {
+        draw.drawCount = indirect->drawCount;
+        if (!indirect->drawCount) {
+            draw.primitives = 0;
+        }
+    }
     DrawQuery query;
     if (recording.queryPool && recording.inSingleViewPass && !recording.appOcclusionActive) {
         if (recording.queriesUsed < recording.queryCapacity) {
             query = {recording.queryPool, recording.queriesUsed++};
+            draw.querySlot = query.slot;
         } else {
             device->queriesRanOut = true;
         }
     }
     try {
-        recording.draws.push_back({indexed, topology, count, instanceCount,
-            recording.pipeline, recording.indexBuffer, recording.indexOffset, firstIndex,
-            primitiveCount(topology, count, instanceCount, indexed && recording.assembly.mayRestart),
-            query.pool ? std::optional<uint32_t>(query.slot) : std::nullopt, std::nullopt});
+        recording.draws.push_back(draw);
     } catch (const std::bad_alloc&) {
         recording.drawsComplete = false;
         return {};
@@ -272,6 +291,40 @@ VKAPI_ATTR void VKAPI_CALL cmdDrawIndexed(VkCommandBuffer buffer, uint32_t indic
         device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
     }
     device->next.CmdDrawIndexed(buffer, indices, instanceCount, firstIndex, vertexOffset, firstInstance);
+    if (query.pool) {
+        device->next.CmdEndQuery(buffer, query.pool, query.slot);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdDrawIndirect(VkCommandBuffer buffer, VkBuffer args, VkDeviceSize offset,
+        uint32_t drawCount, uint32_t stride) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    IndirectDraw indirect{drawCount};
+    DrawQuery query = recordDrawAndQuery(device, buffer, 0, 0, false, std::nullopt, &indirect);
+    if (query.pool) {
+        device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
+    }
+    device->next.CmdDrawIndirect(buffer, args, offset, drawCount, stride);
+    if (query.pool) {
+        device->next.CmdEndQuery(buffer, query.pool, query.slot);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer args, VkDeviceSize offset,
+        uint32_t drawCount, uint32_t stride) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    IndirectDraw indirect{drawCount};
+    DrawQuery query = recordDrawAndQuery(device, buffer, 0, 0, true, std::nullopt, &indirect);
+    if (query.pool) {
+        device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
+    }
+    device->next.CmdDrawIndexedIndirect(buffer, args, offset, drawCount, stride);
     if (query.pool) {
         device->next.CmdEndQuery(buffer, query.pool, query.slot);
     }

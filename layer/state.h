@@ -19,6 +19,7 @@ namespace ppt {
     X(DestroyDevice) X(AllocateCommandBuffers) X(FreeCommandBuffers) X(DestroyCommandPool) \
     X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdDraw) X(CmdDrawIndexed) \
+    X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) \
     X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveTopologyEXT) X(CmdBindShadersEXT) \
     X(CmdBindIndexBuffer) X(CmdBindIndexBuffer2) X(CmdBindIndexBuffer2KHR) \
     X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR) \
@@ -49,14 +50,16 @@ struct InstanceWrapper {
 };
 
 struct DrawRecord {
-    bool indexed;
-    VkPrimitiveTopology topology;
-    uint32_t count;
-    uint32_t instances;
-    VkPipeline pipeline;
-    VkBuffer indexBuffer;
-    VkDeviceSize indexOffset;
+    bool indexed = false;
+    bool indirect = false;
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+    std::optional<uint32_t> count;
+    std::optional<uint32_t> instances;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkBuffer indexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize indexOffset = 0;
     std::optional<uint32_t> firstIndex;
+    uint32_t drawCount = 1;
     std::optional<uint64_t> primitives;
     std::optional<uint32_t> querySlot;
     std::optional<uint64_t> visibleSamples;

@@ -59,7 +59,11 @@ static const CsvColumn kColumns[] = {
     {"cb", [](FILE* file, const CsvRow& row) {
         std::fprintf(file, "0x%" PRIxPTR, reinterpret_cast<uintptr_t>(row.buffer));
     }},
-    {"api", [](FILE* file, const CsvRow& row) { std::fputs(row.draw.indexed ? "drawIndexed" : "draw", file); }},
+    {"api", [](FILE* file, const CsvRow& row) {
+        const auto& draw = row.draw;
+        std::fputs(draw.indirect ? (draw.indexed ? "drawIndexedIndirect" : "drawIndirect")
+                                 : (draw.indexed ? "drawIndexed" : "draw"), file);
+    }},
     {"pipeline", [](FILE* file, const CsvRow& row) { writeHandle(file, row.draw.pipeline); }},
     {"topology", [](FILE* file, const CsvRow& row) { std::fputs(topologyName(row.draw.topology), file); }},
     {"ib", [](FILE* file, const CsvRow& row) {
@@ -73,8 +77,9 @@ static const CsvColumn kColumns[] = {
         }
     }},
     {"first_index", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.firstIndex); }},
-    {"count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.count); }},
-    {"instances", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.instances); }},
+    {"count", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.count); }},
+    {"instances", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.instances); }},
+    {"draw_count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.drawCount); }},
     {"prims_arith", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.primitives); }},
     {"occl_samples", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.visibleSamples); }},
 };
