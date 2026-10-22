@@ -124,6 +124,7 @@ VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
     if (!device) {
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
+    bool measurable = false;
     bool measure = false;
     uint32_t capacity = 0;
     {
@@ -131,9 +132,10 @@ VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
         auto it = device->commandBuffers.find(buffer);
         // No queries in a protected command buffer, and none in a
         // simultaneous-use one: copies running at once would share the slots.
-        measure = it != device->commandBuffers.end() && device->capturing && device->occlusionQueryPrecise &&
+        measurable = it != device->commandBuffers.end() && device->capturing &&
             device->measurableCommandPools.count(it->second->pool) &&
             !(info && (info->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT));
+        measure = measurable && device->occlusionQueryPrecise;
         capacity = device->queryCapacity;
     }
     UniqueVkQueryPool pool = VK_NULL_HANDLE;
@@ -150,6 +152,7 @@ VKAPI_ATTR VkResult VKAPI_CALL beginCommandBuffer(VkCommandBuffer buffer,
             keepCapturedDraws(device, buffer, recording);
             recording.clear();
             recording.captured = device->capturing;
+            recording.readsIndirectArgs = recording.captured && measurable;
             if (recording.captured && pool) {
                 try {
                     device->layerQueryPools.push_back(std::move(pool));
@@ -211,6 +214,8 @@ struct DrawQuery {
 };
 
 struct IndirectDraw {
+    VkBuffer buffer;
+    VkDeviceSize offset;
     uint32_t drawCount;
 };
 
@@ -232,6 +237,7 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
     draw.indexed = indexed;
     draw.indirect = indirect != nullptr;
     draw.topology = recording.assembly.topologyIsDynamic ? recording.dynamicTopology : recording.assembly.topology;
+    draw.mayRestart = indexed && recording.assembly.mayRestart;
     draw.pipeline = recording.pipeline;
     draw.indexBuffer = recording.indexBuffer;
     draw.indexOffset = recording.indexOffset;
@@ -239,11 +245,18 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
     if (!indirect) {
         draw.count = count;
         draw.instances = instanceCount;
-        draw.primitives = primitiveCount(draw.topology, count, instanceCount, indexed && recording.assembly.mayRestart);
+        draw.primitives = primitiveCount(draw.topology, count, instanceCount, draw.mayRestart);
     } else {
         draw.drawCount = indirect->drawCount;
         if (!indirect->drawCount) {
             draw.primitives = 0;
+        } else if (indirect->drawCount == 1 && recording.readsIndirectArgs && recording.inRenderPass &&
+                device->argsBuffer && device->readableIndirectBuffers.count(indirect->buffer)) {
+            if (device->argsUsed < device->argsCapacity) {
+                draw.argsSlot = device->argsUsed++;
+            } else {
+                device->argsRanOut = true;
+            }
         }
     }
     DrawQuery query;
@@ -256,6 +269,9 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
         }
     }
     try {
+        if (draw.argsSlot) {
+            recording.argsCopies.push_back({indirect->buffer, indirect->offset, device->argsBuffer, *draw.argsSlot});
+        }
         recording.draws.push_back(draw);
     } catch (const std::bad_alloc&) {
         recording.drawsComplete = false;
@@ -302,7 +318,7 @@ VKAPI_ATTR void VKAPI_CALL cmdDrawIndirect(VkCommandBuffer buffer, VkBuffer args
     if (!device) {
         return;
     }
-    IndirectDraw indirect{drawCount};
+    IndirectDraw indirect{args, offset, drawCount};
     DrawQuery query = recordDrawAndQuery(device, buffer, 0, 0, false, std::nullopt, &indirect);
     if (query.pool) {
         device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
@@ -319,7 +335,7 @@ VKAPI_ATTR void VKAPI_CALL cmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuff
     if (!device) {
         return;
     }
-    IndirectDraw indirect{drawCount};
+    IndirectDraw indirect{args, offset, drawCount};
     DrawQuery query = recordDrawAndQuery(device, buffer, 0, 0, true, std::nullopt, &indirect);
     if (query.pool) {
         device->next.CmdBeginQuery(buffer, query.pool, query.slot, VK_QUERY_CONTROL_PRECISE_BIT);
@@ -328,6 +344,34 @@ VKAPI_ATTR void VKAPI_CALL cmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuff
     if (query.pool) {
         device->next.CmdEndQuery(buffer, query.pool, query.slot);
     }
+}
+
+// Transfer commands are not allowed inside a render pass,
+// so the copies are recorded after it ends.
+// The first barrier waits for earlier commands to finish
+// and makes their writes visible to the copies.
+// The second barrier keeps later commands from overwriting the arguments,
+// and lets the CPU read the copied values.
+void recordArgsCopies(DeviceWrapper* device, VkCommandBuffer buffer, const std::vector<ArgsCopy>& copies) {
+    if (copies.empty()) {
+        return;
+    }
+    VkMemoryBarrier before{};
+    before.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    before.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    device->next.CmdPipelineBarrier(buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 1, &before, 0, nullptr, 0, nullptr);
+    for (const auto& copy : copies) {
+        VkBufferCopy region{copy.offset, VkDeviceSize(copy.slot) * kArgsSize, kArgsSize};
+        device->next.CmdCopyBuffer(buffer, copy.source, copy.destination, 1, &region);
+    }
+    VkMemoryBarrier after{};
+    after.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    after.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+    device->next.CmdPipelineBarrier(buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &after, 0, nullptr, 0, nullptr);
 }
 
 }

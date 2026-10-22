@@ -14,12 +14,14 @@ namespace ppt {
 // Filled once when the instance or device is created,
 // not looked up by name on every call.
 #define PPT_INSTANCE_FUNCS(X) X(DestroyInstance) X(EnumerateDeviceExtensionProperties) \
-    X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceQueueFamilyProperties)
+    X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties)
 #define PPT_DEVICE_FUNCS(X) \
     X(DestroyDevice) X(AllocateCommandBuffers) X(FreeCommandBuffers) X(DestroyCommandPool) \
     X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) X(CmdBindPipeline) X(CmdDraw) X(CmdDrawIndexed) \
-    X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) \
+    X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) X(CreateBuffer) X(DestroyBuffer) \
+    X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) X(BindBufferMemory) X(MapMemory) \
+    X(CmdCopyBuffer) X(CmdPipelineBarrier) \
     X(CmdSetPrimitiveTopology) X(CmdSetPrimitiveTopologyEXT) X(CmdBindShadersEXT) \
     X(CmdBindIndexBuffer) X(CmdBindIndexBuffer2) X(CmdBindIndexBuffer2KHR) \
     X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR) \
@@ -53,6 +55,7 @@ struct DrawRecord {
     bool indexed = false;
     bool indirect = false;
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM;
+    bool mayRestart = false;
     std::optional<uint32_t> count;
     std::optional<uint32_t> instances;
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -63,6 +66,7 @@ struct DrawRecord {
     std::optional<uint64_t> primitives;
     std::optional<uint32_t> querySlot;
     std::optional<uint64_t> visibleSamples;
+    std::optional<uint32_t> argsSlot;
 };
 
 struct VkQueryPoolDeleter {
@@ -73,6 +77,36 @@ struct VkQueryPoolDeleter {
     }
 };
 using UniqueVkQueryPool = std::unique_ptr<VkQueryPool_T, VkQueryPoolDeleter>;
+
+struct VkBufferDeleter {
+    PFN_vkDestroyBuffer pfn;
+    VkDevice device;
+    void operator()(VkBuffer buffer) const {
+        pfn(device, buffer, nullptr);
+    }
+};
+struct VkDeviceMemoryDeleter {
+    PFN_vkFreeMemory pfn;
+    VkDevice device;
+    void operator()(VkDeviceMemory memory) const {
+        pfn(device, memory, nullptr);
+    }
+};
+
+constexpr VkDeviceSize kArgsSize = 2 * sizeof(uint32_t);
+
+struct ArgsBuffer {
+    std::unique_ptr<VkDeviceMemory_T, VkDeviceMemoryDeleter> memory;
+    std::unique_ptr<VkBuffer_T, VkBufferDeleter> buffer;
+    const uint32_t* mapped = nullptr;
+};
+
+struct ArgsCopy {
+    VkBuffer source;
+    VkDeviceSize offset;
+    VkBuffer destination;
+    uint32_t slot;
+};
 
 struct CommandBufferWrapper {
     struct Recording {
@@ -86,11 +120,14 @@ struct CommandBufferWrapper {
         uint64_t submitSerial = 0;
         std::vector<DrawRecord> draws;
         bool drawsComplete = true;
+        bool inRenderPass = false;
         bool inSingleViewPass = false;
         bool appOcclusionActive = false;
         VkQueryPool queryPool = VK_NULL_HANDLE;
         uint32_t queryCapacity = 0;
         uint32_t queriesUsed = 0;
+        bool readsIndirectArgs = false;
+        std::vector<ArgsCopy> argsCopies;
 
         void clear() {
             assembly = {};
@@ -103,11 +140,14 @@ struct CommandBufferWrapper {
             submitSerial = 0;
             draws.clear();
             drawsComplete = true;
+            inRenderPass = false;
             inSingleViewPass = false;
             appOcclusionActive = false;
             queryPool = VK_NULL_HANDLE;
             queryCapacity = 0;
             queriesUsed = 0;
+            readsIndirectArgs = false;
+            argsCopies.clear();
         }
     };
 
@@ -152,6 +192,14 @@ struct DeviceWrapper {
     std::unordered_set<VkQueryPool> appNonOcclusionPools;
     std::vector<VkQueueFamilyProperties> queueFamilies;
     std::unordered_set<VkCommandPool> measurableCommandPools;
+    VkPhysicalDeviceMemoryProperties memoryProperties{};
+    std::unordered_set<VkBuffer> readableIndirectBuffers;
+    std::vector<ArgsBuffer> layerArgsBuffers;
+    VkBuffer argsBuffer = VK_NULL_HANDLE;
+    const uint32_t* argsMapped = nullptr;
+    uint32_t argsCapacity = 1024;
+    uint32_t argsUsed = 0;
+    bool argsRanOut = false;
     DeviceWrapper(VkDevice vkHandle, PFN_vkGetDeviceProcAddr vkGetProcAddr, const DeviceFns& vkNext)
         : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
 };
@@ -165,6 +213,7 @@ template <typename Handle> void* dispatchKey(Handle handle) {
 extern std::mutex stateMutex;
 DeviceWrapper* findDevice(void* key);
 void keepCapturedDraws(DeviceWrapper* device, VkCommandBuffer buffer, CommandBufferWrapper::Recording& recording);
+void recordArgsCopies(DeviceWrapper* device, VkCommandBuffer buffer, const std::vector<ArgsCopy>& copies);
 void writeCsv(std::vector<CapturedBuffer>& buffers, uint64_t frame);
 
 }

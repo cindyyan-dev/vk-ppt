@@ -27,6 +27,9 @@ VKAPI_ATTR void VKAPI_CALL cmdDrawIndirect(VkCommandBuffer buffer, VkBuffer args
         uint32_t drawCount, uint32_t stride);
 VKAPI_ATTR void VKAPI_CALL cmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer args, VkDeviceSize offset,
         uint32_t drawCount, uint32_t stride);
+VKAPI_ATTR VkResult VKAPI_CALL createBuffer(VkDevice handle, const VkBufferCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkBuffer* buffer);
+VKAPI_ATTR void VKAPI_CALL destroyBuffer(VkDevice handle, VkBuffer buffer, const VkAllocationCallbacks* allocator);
 VKAPI_ATTR VkResult VKAPI_CALL createGraphicsPipelines(VkDevice handle, VkPipelineCache cache,
         uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
         VkPipeline* pipelines);

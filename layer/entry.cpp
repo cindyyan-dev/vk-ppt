@@ -238,12 +238,15 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
         auto record = std::make_unique<DeviceWrapper>(*device, getDeviceProcAddr, next);
         record->occlusionQueryPrecise = occlusionQueryPrecise;
         auto getFamilies = parent->next.GetPhysicalDeviceQueueFamilyProperties;
-        if (occlusionQueryPrecise && getFamilies) {
+        if (getFamilies) {
             uint32_t count = 0;
             getFamilies(physicalDevice, &count, nullptr);
             record->queueFamilies.resize(count);
             getFamilies(physicalDevice, &count, record->queueFamilies.data());
             record->queueFamilies.resize(count);
+        }
+        if (auto getMemory = parent->next.GetPhysicalDeviceMemoryProperties) {
+            getMemory(physicalDevice, &record->memoryProperties);
         }
         std::lock_guard<std::mutex> guard(stateMutex);
         devices.emplace(dispatchKey(*device), std::move(record));
@@ -271,6 +274,7 @@ VKAPI_ATTR void VKAPI_CALL destroyDevice(VkDevice device, const VkAllocationCall
     }
     // Before DestroyDevice: the pools are children of the device.
     record->layerQueryPools.clear();
+    record->layerArgsBuffers.clear();
     record->next.DestroyDevice(device, allocator);
 }
 
@@ -353,6 +357,8 @@ static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction ne
         {"vkCmdDrawIndexed", reinterpret_cast<PFN_vkVoidFunction>(cmdDrawIndexed)},
         {"vkCmdDrawIndirect", reinterpret_cast<PFN_vkVoidFunction>(cmdDrawIndirect)},
         {"vkCmdDrawIndexedIndirect", reinterpret_cast<PFN_vkVoidFunction>(cmdDrawIndexedIndirect)},
+        {"vkCreateBuffer", reinterpret_cast<PFN_vkVoidFunction>(createBuffer)},
+        {"vkDestroyBuffer", reinterpret_cast<PFN_vkVoidFunction>(destroyBuffer)},
         {"vkCmdSetPrimitiveTopology", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopology)},
         {"vkCmdSetPrimitiveTopologyEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdSetPrimitiveTopologyEXT)},
         {"vkCmdBindShadersEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdBindShadersEXT)},

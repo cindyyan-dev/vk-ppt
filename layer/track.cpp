@@ -1,4 +1,5 @@
 #include "hooks.h"
+#include "platform.h"
 #include "state.h"
 #include <new>
 
@@ -225,7 +226,21 @@ static void recordPassInstance(DeviceWrapper* device, VkCommandBuffer buffer, Vk
     if (cb == device->commandBuffers.end()) {
         return;
     }
-    cb->second->recording.inSingleViewPass = renderPass && device->singleViewRenderPasses.count(renderPass);
+    cb->second->recording.inRenderPass = true;
+    cb->second->recording.inSingleViewPass = device->singleViewRenderPasses.count(renderPass);
+}
+
+static std::vector<ArgsCopy> endPassInstance(DeviceWrapper* device, VkCommandBuffer buffer) {
+    std::vector<ArgsCopy> copies;
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end()) {
+        return copies;
+    }
+    cb->second->recording.inRenderPass = false;
+    cb->second->recording.inSingleViewPass = false;
+    copies.swap(cb->second->recording.argsCopies);
+    return copies;
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
@@ -263,8 +278,9 @@ VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass(VkCommandBuffer buffer) {
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    auto copies = endPassInstance(device, buffer);
     device->next.CmdEndRenderPass(buffer);
+    recordArgsCopies(device, buffer, copies);
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd) {
@@ -272,8 +288,9 @@ VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2(VkCommandBuffer buffer, const VkSub
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    auto copies = endPassInstance(device, buffer);
     device->next.CmdEndRenderPass2(buffer, subpassEnd);
+    recordArgsCopies(device, buffer, copies);
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2KHR(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd) {
@@ -281,8 +298,9 @@ VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2KHR(VkCommandBuffer buffer, const Vk
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, VK_NULL_HANDLE);
+    auto copies = endPassInstance(device, buffer);
     device->next.CmdEndRenderPass2KHR(buffer, subpassEnd);
+    recordArgsCopies(device, buffer, copies);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL createQueryPool(VkDevice handle, const VkQueryPoolCreateInfo* info,
@@ -363,6 +381,45 @@ VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQuery
     }
     recordAppQuery(device, buffer, pool, false);
     device->next.CmdEndQueryIndexedEXT(buffer, pool, query, index);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createBuffer(VkDevice handle, const VkBufferCreateInfo* info,
+        const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    const VkBufferUsageFlags2CreateInfo* usage2 = nullptr;
+    for (auto* node = static_cast<const VkBaseInStructure*>(info->pNext); node; node = node->pNext) {
+        if (node->sType == VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO) {
+            usage2 = reinterpret_cast<const VkBufferUsageFlags2CreateInfo*>(node);
+        }
+    }
+    VkBufferUsageFlags2 usage = usage2 ? usage2->usage : info->usage;
+    const VkBufferUsageFlags2 readable = VK_BUFFER_USAGE_2_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT;
+    VkResult result = device->next.CreateBuffer(handle, info, allocator, buffer);
+    if (result != VK_SUCCESS || (usage & readable) != readable) {
+        return result;
+    }
+    try {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->readableIndirectBuffers.insert(*buffer);
+    } catch (const std::bad_alloc&) {
+        platform::logError("the draws of one indirect buffer will have no arguments: out of memory");
+    }
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL destroyBuffer(VkDevice handle, VkBuffer buffer, const VkAllocationCallbacks* allocator) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (!device) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->readableIndirectBuffers.erase(buffer);
+    }
+    device->next.DestroyBuffer(handle, buffer, allocator);
 }
 
 }
