@@ -490,6 +490,51 @@ VKAPI_ATTR void VKAPI_CALL cmdEndDebugUtilsLabelEXT(VkCommandBuffer buffer) {
     }
 }
 
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerBeginEXT(VkCommandBuffer buffer, const VkDebugMarkerMarkerInfoEXT* marker) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    pushLabel(device, buffer, marker->pMarkerName);
+    if (device->nextHasDebugMarker) {
+        device->next.CmdDebugMarkerBeginEXT(buffer, marker);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerEndEXT(VkCommandBuffer buffer) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    popLabel(device, buffer);
+    if (device->nextHasDebugMarker) {
+        device->next.CmdDebugMarkerEndEXT(buffer);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerInsertEXT(VkCommandBuffer buffer, const VkDebugMarkerMarkerInfoEXT* marker) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (device && device->nextHasDebugMarker) {
+        device->next.CmdDebugMarkerInsertEXT(buffer, marker);
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL debugMarkerSetObjectNameEXT(VkDevice handle, const VkDebugMarkerObjectNameInfoEXT* info) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (device && device->nextHasDebugMarker) {
+        return device->next.DebugMarkerSetObjectNameEXT(handle, info);
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL debugMarkerSetObjectTagEXT(VkDevice handle, const VkDebugMarkerObjectTagInfoEXT* info) {
+    auto* device = findDevice(dispatchKey(handle));
+    if (device && device->nextHasDebugMarker) {
+        return device->next.DebugMarkerSetObjectTagEXT(handle, info);
+    }
+    return VK_SUCCESS;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL createBuffer(VkDevice handle, const VkBufferCreateInfo* info,
         const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
     auto* device = findDevice(dispatchKey(handle));

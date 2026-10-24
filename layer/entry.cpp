@@ -24,7 +24,10 @@ namespace {
 constexpr const char* kLayerName = "VK_LAYER_PPT_perdraw";
 constexpr const char* kLayerDescription = "Per-draw primitive counts and visible samples";
 const VkExtensionProperties kInstanceExtensions[] = {{VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_EXT_DEBUG_UTILS_SPEC_VERSION}};
-const VkExtensionProperties kDeviceExtensions[] = {{VK_EXT_TOOLING_INFO_EXTENSION_NAME, VK_EXT_TOOLING_INFO_SPEC_VERSION}};
+const VkExtensionProperties kDeviceExtensions[] = {
+    {VK_EXT_TOOLING_INFO_EXTENSION_NAME, VK_EXT_TOOLING_INFO_SPEC_VERSION},
+    {VK_EXT_DEBUG_MARKER_EXTENSION_NAME, VK_EXT_DEBUG_MARKER_SPEC_VERSION},
+};
 
 std::unordered_map<void*, std::unique_ptr<InstanceWrapper>> instances;
 std::unordered_map<void*, std::unique_ptr<DeviceWrapper>> devices;
@@ -298,6 +301,8 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
     }
     VkResult result;
     bool occlusionQueryPrecise;
+    bool debugMarker = false;
+    bool nextHasDebugMarker = false;
     try {
         VkDeviceCreateInfo createInfo = *info;
         std::vector<VkExtensionProperties> available;
@@ -312,6 +317,9 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
         std::vector<const char*> extensions;
         for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
             const char* name = info->ppEnabledExtensionNames[i];
+            if (!std::strcmp(name, VK_EXT_DEBUG_MARKER_EXTENSION_NAME)) {
+                debugMarker = true;
+            }
             bool ours = std::any_of(std::begin(kDeviceExtensions), std::end(kDeviceExtensions),
                 [name](const VkExtensionProperties& extension) { return !std::strcmp(extension.extensionName, name); });
             if (!ours || hasExtension(available, name)) {
@@ -320,6 +328,7 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
         }
         createInfo.enabledExtensionCount = uint32_t(extensions.size());
         createInfo.ppEnabledExtensionNames = extensions.data();
+        nextHasDebugMarker = debugMarker && hasExtension(available, VK_EXT_DEBUG_MARKER_EXTENSION_NAME);
         VkPhysicalDeviceFeatures features{};
         ChainClone chain;
         chain.clone(info->pNext);
@@ -348,6 +357,8 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
         record->occlusionQueryPrecise = occlusionQueryPrecise;
         record->debugUtilsEnabled = parent->debugUtilsEnabled;
         record->nextHasDebugUtils = parent->nextHasDebugUtils;
+        record->debugMarkerEnabled = debugMarker;
+        record->nextHasDebugMarker = nextHasDebugMarker;
         auto getFamilies = parent->next.GetPhysicalDeviceQueueFamilyProperties;
         if (getFamilies) {
             uint32_t count = 0;
@@ -534,6 +545,25 @@ PFN_vkVoidFunction debugUtilsProcAddr(const char* name, bool nextHasDebugUtils) 
     }
     return nullptr;
 }
+
+PFN_vkVoidFunction debugMarkerProcAddr(const char* name) {
+    static const struct {
+        const char* name;
+        PFN_vkVoidFunction hook;
+    } markers[] = {
+        {"vkCmdDebugMarkerBeginEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdDebugMarkerBeginEXT)},
+        {"vkCmdDebugMarkerEndEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdDebugMarkerEndEXT)},
+        {"vkCmdDebugMarkerInsertEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdDebugMarkerInsertEXT)},
+        {"vkDebugMarkerSetObjectNameEXT", reinterpret_cast<PFN_vkVoidFunction>(debugMarkerSetObjectNameEXT)},
+        {"vkDebugMarkerSetObjectTagEXT", reinterpret_cast<PFN_vkVoidFunction>(debugMarkerSetObjectTagEXT)},
+    };
+    for (const auto& entry : markers) {
+        if (!std::strcmp(name, entry.name)) {
+            return entry.hook;
+        }
+    }
+    return nullptr;
+}
 } // namespace
 
 ppt::DeviceWrapper* ppt::findDevice(void* key) {
@@ -661,6 +691,11 @@ PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice
             return hook;
         }
     }
+    if (record->debugMarkerEnabled) {
+        if (auto hook = debugMarkerProcAddr(name)) {
+            return hook;
+        }
+    }
     return deviceProcAddr(name, record->getProcAddr(device, name));
 }
 
@@ -684,6 +719,9 @@ PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInst
     auto* record = findInstance(instance);
     if (!record) {
         return nullptr;
+    }
+    if (auto hook = debugMarkerProcAddr(name)) {
+        return hook;
     }
     auto next = record->getProcAddr(instance, name);
     if (next) {

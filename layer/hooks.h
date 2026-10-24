@@ -78,5 +78,10 @@ VKAPI_ATTR void VKAPI_CALL cmdBeginQueryIndexedEXT(VkCommandBuffer buffer, VkQue
 VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, uint32_t index);
 VKAPI_ATTR void VKAPI_CALL cmdBeginDebugUtilsLabelEXT(VkCommandBuffer buffer, const VkDebugUtilsLabelEXT* label);
 VKAPI_ATTR void VKAPI_CALL cmdEndDebugUtilsLabelEXT(VkCommandBuffer buffer);
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerBeginEXT(VkCommandBuffer buffer, const VkDebugMarkerMarkerInfoEXT* marker);
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerEndEXT(VkCommandBuffer buffer);
+VKAPI_ATTR void VKAPI_CALL cmdDebugMarkerInsertEXT(VkCommandBuffer buffer, const VkDebugMarkerMarkerInfoEXT* marker);
+VKAPI_ATTR VkResult VKAPI_CALL debugMarkerSetObjectNameEXT(VkDevice handle, const VkDebugMarkerObjectNameInfoEXT* info);
+VKAPI_ATTR VkResult VKAPI_CALL debugMarkerSetObjectTagEXT(VkDevice handle, const VkDebugMarkerObjectTagInfoEXT* info);
 
 }

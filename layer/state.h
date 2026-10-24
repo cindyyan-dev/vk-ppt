@@ -31,7 +31,9 @@ namespace ppt {
     X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdEndRenderPass2KHR) \
     X(CreateCommandPool) X(DeviceWaitIdle) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
     X(CmdResetQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) \
-    X(CmdBeginDebugUtilsLabelEXT) X(CmdEndDebugUtilsLabelEXT)
+    X(CmdBeginDebugUtilsLabelEXT) X(CmdEndDebugUtilsLabelEXT) \
+    X(CmdDebugMarkerBeginEXT) X(CmdDebugMarkerEndEXT) X(CmdDebugMarkerInsertEXT) \
+    X(DebugMarkerSetObjectNameEXT) X(DebugMarkerSetObjectTagEXT)
 
 struct InstanceFns {
 #define X(name) PFN_vk##name name = nullptr;
@@ -227,6 +229,8 @@ struct DeviceWrapper {
     bool argsRanOut = false;
     bool debugUtilsEnabled = false;
     bool nextHasDebugUtils = false;
+    bool debugMarkerEnabled = false;
+    bool nextHasDebugMarker = false;
     std::unordered_map<VkQueue, std::vector<std::string>> queueLabels;
     DeviceWrapper(VkDevice vkHandle, PFN_vkGetDeviceProcAddr vkGetProcAddr, const DeviceFns& vkNext)
         : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
