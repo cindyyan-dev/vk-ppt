@@ -2,10 +2,13 @@
 // create-info links supply the next layer's entry points; commands this layer does not
 // hook go straight to them.
 #include "hooks.h"
+#include "platform.h"
 #include "state.h"
 #include <vulkan/vk_layer.h>
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -19,6 +22,9 @@ std::mutex ppt::stateMutex;
 
 namespace {
 constexpr const char* kLayerName = "VK_LAYER_PPT_perdraw";
+constexpr const char* kLayerDescription = "Per-draw primitive counts and visible samples";
+const VkExtensionProperties kInstanceExtensions[] = {{VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_EXT_DEBUG_UTILS_SPEC_VERSION}};
+const VkExtensionProperties kDeviceExtensions[] = {{VK_EXT_TOOLING_INFO_EXTENSION_NAME, VK_EXT_TOOLING_INFO_SPEC_VERSION}};
 
 std::unordered_map<void*, std::unique_ptr<InstanceWrapper>> instances;
 std::unordered_map<void*, std::unique_ptr<DeviceWrapper>> devices;
@@ -39,10 +45,11 @@ template <typename Info> Info* findLink(const void* next, VkStructureType type) 
     return nullptr;
 }
 
-size_t deviceChainSize(VkStructureType type) {
+size_t chainSize(VkStructureType type) {
     switch (type) {
+    case VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO: return sizeof(VkLayerInstanceCreateInfo);
     case VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO: return sizeof(VkLayerDeviceCreateInfo);
-#include "device_chain_sizes.inc"
+#include "chain_sizes.inc"
     default: return 0;
     }
 }
@@ -55,13 +62,16 @@ struct ChainClone {
     void* head = nullptr;
     const VkBaseInStructure* rest = nullptr;
 
-    void clone(const void* chain) {
+    void clone(const void* chain, VkStructureType skip = VK_STRUCTURE_TYPE_MAX_ENUM) {
         storage.clear();
         head = nullptr;
         rest = reinterpret_cast<const VkBaseInStructure*>(chain);
         VkBaseOutStructure* previous = nullptr;
         for (; rest; rest = rest->pNext) {
-            size_t size = deviceChainSize(rest->sType);
+            if (rest->sType == skip) {
+                continue;
+            }
+            size_t size = chainSize(rest->sType);
             if (!size) {
                 break;
             }
@@ -76,8 +86,11 @@ struct ChainClone {
             }
             previous = copy;
         }
-        if (!previous) {
-            head = const_cast<VkBaseInStructure*>(rest);
+        auto* borrowed = const_cast<VkBaseInStructure*>(rest);
+        if (previous) {
+            previous->pNext = reinterpret_cast<VkBaseOutStructure*>(borrowed);
+        } else {
+            head = borrowed;
         }
     }
 
@@ -125,6 +138,44 @@ bool enablePreciseOcclusion(VkDeviceCreateInfo& info, const ChainClone& chain,
     return requested.occlusionQueryPrecise;
 }
 
+bool hasExtension(const std::vector<VkExtensionProperties>& extensions, const char* name) {
+    for (const auto& extension : extensions) {
+        if (!std::strcmp(extension.extensionName, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+template <typename List> VkResult listExtensions(List list, std::vector<VkExtensionProperties>& extensions) {
+    VkResult result;
+    do {
+        uint32_t count = 0;
+        result = list(&count, nullptr);
+        if (result != VK_SUCCESS) {
+            break;
+        }
+        extensions.resize(count);
+        result = list(&count, extensions.data());
+        extensions.resize(count);
+    } while (result == VK_INCOMPLETE);
+    if (result != VK_SUCCESS) {
+        extensions.clear();
+    }
+    return result;
+}
+
+template <typename T> VkResult fillArray(const T* items, uint32_t size, uint32_t* count, T* out) {
+    if (!out) {
+        *count = size;
+        return VK_SUCCESS;
+    }
+    uint32_t copied = std::min(*count, size);
+    std::copy_n(items, copied, out);
+    *count = copied;
+    return copied < size ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo* info,
         const VkAllocationCallbacks* allocator, VkInstance* instance) {
     auto* link = findLink<VkLayerInstanceCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO);
@@ -137,7 +188,43 @@ VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo* info,
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     link->u.pLayerInfo = link->u.pLayerInfo->pNext;
-    VkResult result = create(info, allocator, instance);
+    bool debugUtilsEnabled = std::any_of(info->ppEnabledExtensionNames, info->ppEnabledExtensionNames + info->enabledExtensionCount,
+        [](const char* name) { return !std::strcmp(name, VK_EXT_DEBUG_UTILS_EXTENSION_NAME); });
+    bool nextHasDebugUtils = false;
+    VkResult result;
+    try {
+        auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+            getProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties"));
+        if (debugUtilsEnabled && enumerate) {
+            std::vector<VkExtensionProperties> available;
+            VkResult listed = listExtensions([&](uint32_t* count, VkExtensionProperties* properties) {
+                return enumerate(nullptr, count, properties);
+            }, available);
+            if (listed != VK_SUCCESS && listed != VK_ERROR_LAYER_NOT_PRESENT) {
+                return listed;
+            }
+            nextHasDebugUtils = hasExtension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+        VkInstanceCreateInfo createInfo = *info;
+        std::vector<const char*> extensions;
+        ChainClone chain;
+        if (debugUtilsEnabled && !nextHasDebugUtils) {
+            for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
+                const char* name = info->ppEnabledExtensionNames[i];
+                if (std::strcmp(name, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+                    extensions.push_back(name);
+                }
+            }
+            createInfo.enabledExtensionCount = uint32_t(extensions.size());
+            createInfo.ppEnabledExtensionNames = extensions.data();
+            chain.clone(info->pNext, VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT);
+            createInfo.pNext = chain.head;
+        }
+        result = create(&createInfo, allocator, instance);
+    } catch (const std::bad_alloc&) {
+        *instance = VK_NULL_HANDLE;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     if (result != VK_SUCCESS) {
         return result;
     }
@@ -147,6 +234,8 @@ VKAPI_ATTR VkResult VKAPI_CALL createInstance(const VkInstanceCreateInfo* info,
 #undef X
     try {
         auto record = std::make_unique<InstanceWrapper>(*instance, getProcAddr, next);
+        record->debugUtilsEnabled = debugUtilsEnabled;
+        record->nextHasDebugUtils = nextHasDebugUtils;
         std::lock_guard<std::mutex> guard(stateMutex);
         instances.emplace(dispatchKey(*instance), std::move(record));
     } catch (const std::bad_alloc&) {
@@ -211,6 +300,26 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
     bool occlusionQueryPrecise;
     try {
         VkDeviceCreateInfo createInfo = *info;
+        std::vector<VkExtensionProperties> available;
+        if (auto enumerate = parent->next.EnumerateDeviceExtensionProperties) {
+            VkResult listed = listExtensions([&](uint32_t* count, VkExtensionProperties* properties) {
+                return enumerate(physicalDevice, nullptr, count, properties);
+            }, available);
+            if (listed != VK_SUCCESS && listed != VK_ERROR_LAYER_NOT_PRESENT) {
+                return listed;
+            }
+        }
+        std::vector<const char*> extensions;
+        for (uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
+            const char* name = info->ppEnabledExtensionNames[i];
+            bool ours = std::any_of(std::begin(kDeviceExtensions), std::end(kDeviceExtensions),
+                [name](const VkExtensionProperties& extension) { return !std::strcmp(extension.extensionName, name); });
+            if (!ours || hasExtension(available, name)) {
+                extensions.push_back(name);
+            }
+        }
+        createInfo.enabledExtensionCount = uint32_t(extensions.size());
+        createInfo.ppEnabledExtensionNames = extensions.data();
         VkPhysicalDeviceFeatures features{};
         ChainClone chain;
         chain.clone(info->pNext);
@@ -237,6 +346,8 @@ VKAPI_ATTR VkResult VKAPI_CALL createDevice(VkPhysicalDevice physicalDevice,
     try {
         auto record = std::make_unique<DeviceWrapper>(*device, getDeviceProcAddr, next);
         record->occlusionQueryPrecise = occlusionQueryPrecise;
+        record->debugUtilsEnabled = parent->debugUtilsEnabled;
+        record->nextHasDebugUtils = parent->nextHasDebugUtils;
         auto getFamilies = parent->next.GetPhysicalDeviceQueueFamilyProperties;
         if (getFamilies) {
             uint32_t count = 0;
@@ -290,10 +401,138 @@ VkResult enumerateLayer(uint32_t* count, VkLayerProperties* properties) {
     std::strcpy(layer.layerName, kLayerName);
     layer.specVersion = VK_API_VERSION_1_1;
     layer.implementationVersion = 1;
-    std::strcpy(layer.description, "Per-draw primitive counts and visible samples");
+    std::strcpy(layer.description, kLayerDescription);
     *properties = layer;
     *count = 1;
     return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL getPhysicalDeviceToolProperties(VkPhysicalDevice physicalDevice,
+        uint32_t* count, VkPhysicalDeviceToolProperties* tools) {
+    auto* record = findInstance(physicalDevice);
+    if (!record) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    auto next = record->next.GetPhysicalDeviceToolProperties;
+    if (!next) {
+        next = record->next.GetPhysicalDeviceToolPropertiesEXT;
+    }
+    if (tools && *count == 0) {
+        return VK_INCOMPLETE;
+    }
+    uint32_t below = tools ? *count - 1 : 0;
+    VkResult result = VK_SUCCESS;
+    if (next) {
+        result = next(physicalDevice, &below, tools ? tools + 1 : nullptr);
+    } else {
+        below = 0;
+    }
+    if (result < 0) {
+        return result;
+    }
+    if (tools) {
+        std::strcpy(tools->name, "vk-ppt");
+        std::strcpy(tools->version, "1");
+        // UE turns on its draw labels only for a tool with both DEBUG_MARKERS and TRACING.
+        tools->purposes = VK_TOOL_PURPOSE_PROFILING_BIT | VK_TOOL_PURPOSE_TRACING_BIT |
+            VK_TOOL_PURPOSE_DEBUG_MARKERS_BIT_EXT;
+        std::strcpy(tools->description, kLayerDescription);
+        std::strcpy(tools->layer, kLayerName);
+    }
+    *count = below + 1;
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL createDebugUtilsMessengerEXT(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT* info,
+        const VkAllocationCallbacks*, VkDebugUtilsMessengerEXT* messenger) {
+    auto* record = findInstance(instance);
+    if (!record) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto handle = reinterpret_cast<VkDebugUtilsMessengerEXT>(uintptr_t(++record->lastMessenger));
+    try {
+        record->messengers.push_back({handle, info->messageSeverity, info->messageType, info->pfnUserCallback, info->pUserData});
+    } catch (const std::bad_alloc&) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    *messenger = handle;
+    return VK_SUCCESS;
+}
+VKAPI_ATTR void VKAPI_CALL destroyDebugUtilsMessengerEXT(VkInstance instance, VkDebugUtilsMessengerEXT messenger,
+        const VkAllocationCallbacks*) {
+    auto* record = findInstance(instance);
+    if (!record) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto& messengers = record->messengers;
+    messengers.erase(std::remove_if(messengers.begin(), messengers.end(),
+        [messenger](const InstanceWrapper::Messenger& entry) { return entry.handle == messenger; }), messengers.end());
+}
+VKAPI_ATTR void VKAPI_CALL submitDebugUtilsMessageEXT(VkInstance instance, VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+        VkDebugUtilsMessageTypeFlagsEXT types, const VkDebugUtilsMessengerCallbackDataEXT* data) {
+    auto* record = findInstance(instance);
+    if (!record) {
+        return;
+    }
+    std::vector<InstanceWrapper::Messenger> matching;
+    {
+        std::lock_guard<std::mutex> guard(stateMutex);
+        try {
+            for (const auto& entry : record->messengers) {
+                if ((entry.severities & severity) && (entry.types & types)) {
+                    matching.push_back(entry);
+                }
+            }
+        } catch (const std::bad_alloc&) {
+            platform::logError("dropped one debug message: out of memory");
+            return;
+        }
+    }
+    for (const auto& entry : matching) {
+        entry.callback(severity, types, data, entry.userData);
+    }
+}
+VKAPI_ATTR void VKAPI_CALL cmdInsertDebugUtilsLabelEXT(VkCommandBuffer, const VkDebugUtilsLabelEXT*) {}
+VKAPI_ATTR void VKAPI_CALL queueBeginDebugUtilsLabelEXT(VkQueue, const VkDebugUtilsLabelEXT*) {}
+VKAPI_ATTR void VKAPI_CALL queueEndDebugUtilsLabelEXT(VkQueue) {}
+VKAPI_ATTR void VKAPI_CALL queueInsertDebugUtilsLabelEXT(VkQueue, const VkDebugUtilsLabelEXT*) {}
+VKAPI_ATTR VkResult VKAPI_CALL setDebugUtilsObjectNameEXT(VkDevice, const VkDebugUtilsObjectNameInfoEXT*) {
+    return VK_SUCCESS;
+}
+VKAPI_ATTR VkResult VKAPI_CALL setDebugUtilsObjectTagEXT(VkDevice, const VkDebugUtilsObjectTagInfoEXT*) {
+    return VK_SUCCESS;
+}
+
+PFN_vkVoidFunction debugUtilsProcAddr(const char* name, bool nextHasDebugUtils) {
+    static const struct {
+        const char* name;
+        PFN_vkVoidFunction hook;
+    } labels[] = {
+        {"vkCmdBeginDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdBeginDebugUtilsLabelEXT)},
+        {"vkCmdEndDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdEndDebugUtilsLabelEXT)},
+    }, stubs[] = {
+        {"vkCmdInsertDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(cmdInsertDebugUtilsLabelEXT)},
+        {"vkQueueBeginDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(queueBeginDebugUtilsLabelEXT)},
+        {"vkQueueEndDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(queueEndDebugUtilsLabelEXT)},
+        {"vkQueueInsertDebugUtilsLabelEXT", reinterpret_cast<PFN_vkVoidFunction>(queueInsertDebugUtilsLabelEXT)},
+        {"vkSetDebugUtilsObjectNameEXT", reinterpret_cast<PFN_vkVoidFunction>(setDebugUtilsObjectNameEXT)},
+        {"vkSetDebugUtilsObjectTagEXT", reinterpret_cast<PFN_vkVoidFunction>(setDebugUtilsObjectTagEXT)},
+    };
+    for (const auto& entry : labels) {
+        if (!std::strcmp(name, entry.name)) {
+            return entry.hook;
+        }
+    }
+    if (nextHasDebugUtils) {
+        return nullptr;
+    }
+    for (const auto& entry : stubs) {
+        if (!std::strcmp(name, entry.name)) {
+            return entry.hook;
+        }
+    }
+    return nullptr;
 }
 } // namespace
 
@@ -310,12 +549,11 @@ PPT_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceLayerProperties(VkPhy
     return enumerateLayer(count, properties);
 }
 PPT_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(const char* name,
-        uint32_t* count, VkExtensionProperties*) {
+        uint32_t* count, VkExtensionProperties* properties) {
     if (!name || std::strcmp(name, kLayerName)) {
         return VK_ERROR_LAYER_NOT_PRESENT;
     }
-    *count = 0;
-    return VK_SUCCESS;
+    return fillArray(kInstanceExtensions, uint32_t(std::size(kInstanceExtensions)), count, properties);
 }
 
 PPT_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice,
@@ -324,14 +562,29 @@ PPT_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(V
         if (std::strcmp(name, kLayerName)) {
             return VK_ERROR_LAYER_NOT_PRESENT;
         }
-        *count = 0;
-        return VK_SUCCESS;
+        return fillArray(kDeviceExtensions, uint32_t(std::size(kDeviceExtensions)), count, properties);
     }
     auto* record = findInstance(physicalDevice);
     if (!record) {
         return VK_ERROR_LAYER_NOT_PRESENT;
     }
-    return record->next.EnumerateDeviceExtensionProperties(physicalDevice, name, count, properties);
+    try {
+        std::vector<VkExtensionProperties> extensions;
+        VkResult result = listExtensions([&](uint32_t* nextCount, VkExtensionProperties* nextProperties) {
+            return record->next.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, nextCount, nextProperties);
+        }, extensions);
+        if (result != VK_SUCCESS) {
+            return result;
+        }
+        for (const auto& extension : kDeviceExtensions) {
+            if (!hasExtension(extensions, extension.extensionName)) {
+                extensions.push_back(extension);
+            }
+        }
+        return fillArray(extensions.data(), uint32_t(extensions.size()), count, properties);
+    } catch (const std::bad_alloc&) {
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
 }
 
 static PFN_vkVoidFunction deviceProcAddr(const char* name, PFN_vkVoidFunction next) {
@@ -403,6 +656,11 @@ PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice
     if (!record) {
         return nullptr;
     }
+    if (record->debugUtilsEnabled) {
+        if (auto hook = debugUtilsProcAddr(name, record->nextHasDebugUtils)) {
+            return hook;
+        }
+    }
     return deviceProcAddr(name, record->getProcAddr(device, name));
 }
 
@@ -422,10 +680,25 @@ PPT_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInst
     ENTRY("vkDestroyInstance", destroyInstance);
     ENTRY("vkEnumerateDeviceLayerProperties", vkEnumerateDeviceLayerProperties);
     ENTRY("vkEnumerateDeviceExtensionProperties", vkEnumerateDeviceExtensionProperties);
-#undef ENTRY
+    ENTRY("vkGetPhysicalDeviceToolPropertiesEXT", getPhysicalDeviceToolProperties);
     auto* record = findInstance(instance);
     if (!record) {
         return nullptr;
     }
-    return deviceProcAddr(name, record->getProcAddr(instance, name));
+    auto next = record->getProcAddr(instance, name);
+    if (next) {
+        ENTRY("vkGetPhysicalDeviceToolProperties", getPhysicalDeviceToolProperties);
+    }
+    if (record->debugUtilsEnabled) {
+        if (auto hook = debugUtilsProcAddr(name, record->nextHasDebugUtils)) {
+            return hook;
+        }
+        if (!record->nextHasDebugUtils) {
+            ENTRY("vkCreateDebugUtilsMessengerEXT", createDebugUtilsMessengerEXT);
+            ENTRY("vkDestroyDebugUtilsMessengerEXT", destroyDebugUtilsMessengerEXT);
+            ENTRY("vkSubmitDebugUtilsMessageEXT", submitDebugUtilsMessageEXT);
+        }
+    }
+#undef ENTRY
+    return deviceProcAddr(name, next);
 }

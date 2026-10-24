@@ -76,5 +76,7 @@ VKAPI_ATTR void VKAPI_CALL cmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool,
 VKAPI_ATTR void VKAPI_CALL cmdBeginQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query,
         VkQueryControlFlags flags, uint32_t index);
 VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQueryPool pool, uint32_t query, uint32_t index);
+VKAPI_ATTR void VKAPI_CALL cmdBeginDebugUtilsLabelEXT(VkCommandBuffer buffer, const VkDebugUtilsLabelEXT* label);
+VKAPI_ATTR void VKAPI_CALL cmdEndDebugUtilsLabelEXT(VkCommandBuffer buffer);
 
 }

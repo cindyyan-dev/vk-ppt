@@ -269,10 +269,16 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
         }
     }
     try {
+        if (!recording.labels.empty()) {
+            draw.localLabel = recording.labels.back();
+            draw.localPath = joinLabels(recording.labels, recording.labels.size());
+        }
+        draw.labelPops = recording.labelPops;
+        draw.labelDepth = uint32_t(recording.labels.size());
         if (draw.argsSlot) {
             recording.argsCopies.push_back({indirect->buffer, indirect->offset, device->argsBuffer, *draw.argsSlot});
         }
-        recording.draws.push_back(draw);
+        recording.draws.push_back(std::move(draw));
     } catch (const std::bad_alloc&) {
         recording.drawsComplete = false;
         return {};

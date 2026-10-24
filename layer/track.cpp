@@ -1,6 +1,7 @@
 #include "hooks.h"
 #include "platform.h"
 #include "state.h"
+#include <algorithm>
 #include <new>
 
 namespace ppt {
@@ -381,6 +382,112 @@ VKAPI_ATTR void VKAPI_CALL cmdEndQueryIndexedEXT(VkCommandBuffer buffer, VkQuery
     }
     recordAppQuery(device, buffer, pool, false);
     device->next.CmdEndQueryIndexedEXT(buffer, pool, query, index);
+}
+
+std::string joinLabels(const std::vector<std::string>& labels, size_t count) {
+    std::string path;
+    for (size_t i = 0; i < count; ++i) {
+        if (i) {
+            path.append(" > ");
+        }
+        path.append(labels[i]);
+    }
+    return path;
+}
+
+// A label opened in one command buffer may be closed in a later one on the same queue.
+// A recording keeps only its own labels and how many earlier labels it closed.
+// The full path is known only when the command buffer is submitted, in the queue's order.
+void applyLabels(DeviceWrapper* device, VkQueue queue, CommandBufferWrapper::Recording& recording) {
+    bool resolve = recording.captured;
+    std::vector<std::string>* open = nullptr;
+    try {
+        open = &device->queueLabels[queue];
+        if (!recording.labelsLost) {
+            for (auto& draw : recording.draws) {
+                if (!resolve) {
+                    break;
+                }
+                size_t kept = open->size() - std::min<size_t>(draw.labelPops, open->size());
+                std::string label = draw.labelDepth ? draw.localLabel : kept ? (*open)[kept - 1] : std::string();
+                std::string path = joinLabels(*open, kept);
+                if (draw.labelDepth) {
+                    path.append(kept ? " > " : "").append(draw.localPath);
+                }
+                draw.label = std::move(label);
+                draw.labelPath = std::move(path);
+            }
+            open->resize(open->size() - std::min<size_t>(recording.labelPops, open->size()));
+            open->insert(open->end(), recording.labels.begin(), recording.labels.end());
+            return;
+        }
+    } catch (const std::bad_alloc&) {
+        platform::logError("lost the open labels of one queue: out of memory");
+    }
+    for (auto& draw : recording.draws) {
+        if (!resolve) {
+            break;
+        }
+        draw.label.clear();
+        draw.labelPath.clear();
+    }
+    if (open) {
+        open->clear();
+    }
+}
+
+static void pushLabel(DeviceWrapper* device, VkCommandBuffer buffer, const char* name) {
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end()) {
+        return;
+    }
+    auto& recording = cb->second->recording;
+    if (recording.labelsLost) {
+        return;
+    }
+    try {
+        recording.labels.emplace_back(name);
+    } catch (const std::bad_alloc&) {
+        recording.labelsLost = true;
+        platform::logError("lost the labels of one command buffer: out of memory");
+    }
+}
+
+static void popLabel(DeviceWrapper* device, VkCommandBuffer buffer) {
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end()) {
+        return;
+    }
+    auto& recording = cb->second->recording;
+    if (!recording.labels.empty()) {
+        recording.labels.pop_back();
+    } else {
+        ++recording.labelPops;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdBeginDebugUtilsLabelEXT(VkCommandBuffer buffer, const VkDebugUtilsLabelEXT* label) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    pushLabel(device, buffer, label->pLabelName);
+    if (device->nextHasDebugUtils) {
+        device->next.CmdBeginDebugUtilsLabelEXT(buffer, label);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdEndDebugUtilsLabelEXT(VkCommandBuffer buffer) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    popLabel(device, buffer);
+    if (device->nextHasDebugUtils) {
+        device->next.CmdEndDebugUtilsLabelEXT(buffer);
+    }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL createBuffer(VkDevice handle, const VkBufferCreateInfo* info,

@@ -53,6 +53,21 @@ template <typename Handle> static void writeHandle(FILE* file, Handle handle) {
     }
 }
 
+static void writeText(FILE* file, const std::string& text) {
+    if (text.find_first_of(",\"\r\n") == std::string::npos) {
+        std::fputs(text.c_str(), file);
+        return;
+    }
+    std::fputc('"', file);
+    for (char c : text) {
+        if (c == '"') {
+            std::fputc('"', file);
+        }
+        std::fputc(c, file);
+    }
+    std::fputc('"', file);
+}
+
 static const CsvColumn kColumns[] = {
     {"frame", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%" PRIu64, row.frame); }},
     {"seq", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%" PRIu64, row.seq); }},
@@ -82,6 +97,8 @@ static const CsvColumn kColumns[] = {
     {"draw_count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.drawCount); }},
     {"prims_arith", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.primitives); }},
     {"occl_samples", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.visibleSamples); }},
+    {"label", [](FILE* file, const CsvRow& row) { writeText(file, row.draw.label); }},
+    {"path", [](FILE* file, const CsvRow& row) { writeText(file, row.draw.labelPath); }},
 };
 
 // One row for each draw command in the captured frame, in the order the GPU receives them.

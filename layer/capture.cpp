@@ -23,13 +23,18 @@ void keepCapturedDraws(DeviceWrapper* device, VkCommandBuffer buffer, CommandBuf
     }
 }
 
-static void markSubmitted(DeviceWrapper* device, VkCommandBuffer buffer) {
+static void markSubmitted(DeviceWrapper* device, VkQueue queue, VkCommandBuffer buffer) {
     auto it = device->commandBuffers.find(buffer);
-    if (it == device->commandBuffers.end() || !it->second->recording.captured) {
+    if (it == device->commandBuffers.end()) {
         return;
     }
-    it->second->recording.submitted = true;
-    it->second->recording.submitSerial = ++device->submitSerial;
+    auto& recording = it->second->recording;
+    applyLabels(device, queue, recording);
+    if (!recording.captured) {
+        return;
+    }
+    recording.submitted = true;
+    recording.submitSerial = ++device->submitSerial;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL queueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
@@ -42,18 +47,18 @@ VKAPI_ATTR VkResult VKAPI_CALL queueSubmit(VkQueue queue, uint32_t count, const 
         std::lock_guard<std::mutex> guard(stateMutex);
         for (uint32_t i = 0; i < count; ++i) {
             for (uint32_t j = 0; j < submits[i].commandBufferCount; ++j) {
-                markSubmitted(device, submits[i].pCommandBuffers[j]);
+                markSubmitted(device, queue, submits[i].pCommandBuffers[j]);
             }
         }
     }
     return result;
 }
 
-static void markSubmitted2(DeviceWrapper* device, uint32_t count, const VkSubmitInfo2* submits) {
+static void markSubmitted2(DeviceWrapper* device, VkQueue queue, uint32_t count, const VkSubmitInfo2* submits) {
     std::lock_guard<std::mutex> guard(stateMutex);
     for (uint32_t i = 0; i < count; ++i) {
         for (uint32_t j = 0; j < submits[i].commandBufferInfoCount; ++j) {
-            markSubmitted(device, submits[i].pCommandBufferInfos[j].commandBuffer);
+            markSubmitted(device, queue, submits[i].pCommandBufferInfos[j].commandBuffer);
         }
     }
 }
@@ -65,7 +70,7 @@ VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2(VkQueue queue, uint32_t count, const
     }
     VkResult result = device->next.QueueSubmit2(queue, count, submits, fence);
     if (result == VK_SUCCESS) {
-        markSubmitted2(device, count, submits);
+        markSubmitted2(device, queue, count, submits);
     }
     return result;
 }
@@ -77,7 +82,7 @@ VKAPI_ATTR VkResult VKAPI_CALL queueSubmit2KHR(VkQueue queue, uint32_t count, co
     }
     VkResult result = device->next.QueueSubmit2KHR(queue, count, submits, fence);
     if (result == VK_SUCCESS) {
-        markSubmitted2(device, count, submits);
+        markSubmitted2(device, queue, count, submits);
     }
     return result;
 }

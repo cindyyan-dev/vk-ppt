@@ -1,4 +1,3 @@
-"""Generate sizes for device-create pNext structures declared by these headers."""
 import pathlib
 import re
 import sys
@@ -16,7 +15,7 @@ seen = set()
 for struct in registry.findall("./types/type"):
     name = struct.get("name")
     if (struct.get("category") != "struct" or name not in declared or name in protected
-            or "VkDeviceCreateInfo" not in struct.get("structextends", "").split(",")):
+            or not {"VkInstanceCreateInfo", "VkDeviceCreateInfo"} & set(struct.get("structextends", "").split(","))):
         continue
     for member in struct.findall("member"):
         tag = member.get("values")

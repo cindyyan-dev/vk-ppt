@@ -14,7 +14,8 @@ namespace ppt {
 // Filled once when the instance or device is created,
 // not looked up by name on every call.
 #define PPT_INSTANCE_FUNCS(X) X(DestroyInstance) X(EnumerateDeviceExtensionProperties) \
-    X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties)
+    X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) \
+    X(GetPhysicalDeviceToolProperties) X(GetPhysicalDeviceToolPropertiesEXT)
 #define PPT_DEVICE_FUNCS(X) \
     X(DestroyDevice) X(AllocateCommandBuffers) X(FreeCommandBuffers) X(DestroyCommandPool) \
     X(BeginCommandBuffer) X(ResetCommandBuffer) X(ResetCommandPool) \
@@ -29,7 +30,8 @@ namespace ppt {
     X(CmdBeginRenderPass) X(CmdBeginRenderPass2) X(CmdBeginRenderPass2KHR) \
     X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdEndRenderPass2KHR) \
     X(CreateCommandPool) X(DeviceWaitIdle) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
-    X(CmdResetQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT)
+    X(CmdResetQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) \
+    X(CmdBeginDebugUtilsLabelEXT) X(CmdEndDebugUtilsLabelEXT)
 
 struct InstanceFns {
 #define X(name) PFN_vk##name name = nullptr;
@@ -47,6 +49,17 @@ struct InstanceWrapper {
     // Forward function lookups to the next layer.
     PFN_vkGetInstanceProcAddr getProcAddr;
     InstanceFns next;
+    bool debugUtilsEnabled = false;
+    bool nextHasDebugUtils = false;
+    struct Messenger {
+        VkDebugUtilsMessengerEXT handle;
+        VkDebugUtilsMessageSeverityFlagsEXT severities;
+        VkDebugUtilsMessageTypeFlagsEXT types;
+        PFN_vkDebugUtilsMessengerCallbackEXT callback;
+        void* userData;
+    };
+    std::vector<Messenger> messengers;
+    uint64_t lastMessenger = 0;
     InstanceWrapper(VkInstance vkHandle, PFN_vkGetInstanceProcAddr vkGetProcAddr, const InstanceFns& vkNext)
         : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
 };
@@ -67,6 +80,12 @@ struct DrawRecord {
     std::optional<uint32_t> querySlot;
     std::optional<uint64_t> visibleSamples;
     std::optional<uint32_t> argsSlot;
+    std::string label;
+    std::string labelPath;
+    std::string localLabel;
+    std::string localPath;
+    uint32_t labelPops = 0;
+    uint32_t labelDepth = 0;
 };
 
 struct VkQueryPoolDeleter {
@@ -128,6 +147,9 @@ struct CommandBufferWrapper {
         uint32_t queriesUsed = 0;
         bool readsIndirectArgs = false;
         std::vector<ArgsCopy> argsCopies;
+        std::vector<std::string> labels;
+        uint32_t labelPops = 0;
+        bool labelsLost = false;
 
         void clear() {
             assembly = {};
@@ -148,6 +170,9 @@ struct CommandBufferWrapper {
             queriesUsed = 0;
             readsIndirectArgs = false;
             argsCopies.clear();
+            labels.clear();
+            labelPops = 0;
+            labelsLost = false;
         }
     };
 
@@ -200,6 +225,9 @@ struct DeviceWrapper {
     uint32_t argsCapacity = 1024;
     uint32_t argsUsed = 0;
     bool argsRanOut = false;
+    bool debugUtilsEnabled = false;
+    bool nextHasDebugUtils = false;
+    std::unordered_map<VkQueue, std::vector<std::string>> queueLabels;
     DeviceWrapper(VkDevice vkHandle, PFN_vkGetDeviceProcAddr vkGetProcAddr, const DeviceFns& vkNext)
         : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
 };
@@ -213,6 +241,8 @@ template <typename Handle> void* dispatchKey(Handle handle) {
 extern std::mutex stateMutex;
 DeviceWrapper* findDevice(void* key);
 void keepCapturedDraws(DeviceWrapper* device, VkCommandBuffer buffer, CommandBufferWrapper::Recording& recording);
+std::string joinLabels(const std::vector<std::string>& labels, size_t count);
+void applyLabels(DeviceWrapper* device, VkQueue queue, CommandBufferWrapper::Recording& recording);
 void recordArgsCopies(DeviceWrapper* device, VkCommandBuffer buffer, const std::vector<ArgsCopy>& copies);
 void writeCsv(std::vector<CapturedBuffer>& buffers, uint64_t frame);
 
