@@ -158,6 +158,70 @@ static void recordRenderPass(DeviceWrapper* device, VkRenderPass renderPass, boo
     }
 }
 
+static std::optional<uint32_t> rasterizationSamples(const VkSubpassDescription&) {
+    return std::nullopt;
+}
+
+static std::optional<uint32_t> rasterizationSamples(const VkSubpassDescription2& subpass) {
+    for (auto* node = static_cast<const VkBaseInStructure*>(subpass.pNext); node; node = node->pNext) {
+        if (node->sType != VK_STRUCTURE_TYPE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT) {
+            continue;
+        }
+        auto* info = reinterpret_cast<const VkMultisampledRenderToSingleSampledInfoEXT*>(node);
+        if (info->multisampledRenderToSingleSampledEnable) {
+            return info->rasterizationSamples;
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename Attachment, typename Subpass>
+static SubpassInfo subpassInfo(const Subpass& subpass, uint32_t attachmentCount, const Attachment* attachments) {
+    SubpassInfo info;
+    std::optional<uint32_t> samples;
+    bool mixed = false;
+    auto use = [&](uint32_t attachment) {
+        if (attachment >= attachmentCount) {
+            return;
+        }
+        uint32_t count = attachments[attachment].samples;
+        mixed = mixed || (samples && *samples != count);
+        samples = count;
+    };
+    for (uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) {
+        uint32_t attachment = subpass.pColorAttachments[i].attachment;
+        if (attachment == VK_ATTACHMENT_UNUSED) {
+            continue;
+        }
+        use(attachment);
+    }
+    uint32_t depth = subpass.pDepthStencilAttachment ? subpass.pDepthStencilAttachment->attachment : VK_ATTACHMENT_UNUSED;
+    if (depth != VK_ATTACHMENT_UNUSED) {
+        use(depth);
+    }
+    info.samples = rasterizationSamples(subpass);
+    if (!info.samples && !mixed) {
+        info.samples = samples;
+    }
+    return info;
+}
+
+template <typename Attachment, typename Subpass>
+static void recordSubpasses(DeviceWrapper* device, VkRenderPass renderPass, uint32_t attachmentCount,
+        const Attachment* attachments, uint32_t subpassCount, const Subpass* subpasses) {
+    try {
+        std::vector<SubpassInfo> infos;
+        infos.reserve(subpassCount);
+        for (uint32_t i = 0; i < subpassCount; ++i) {
+            infos.push_back(subpassInfo(subpasses[i], attachmentCount, attachments));
+        }
+        std::lock_guard<std::mutex> guard(stateMutex);
+        device->renderPassSubpasses[renderPass] = std::move(infos);
+    } catch (const std::bad_alloc&) {
+        // Out of memory: the subpasses are not kept, so rp_samples stays empty.
+    }
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL createRenderPass(VkDevice handle, const VkRenderPassCreateInfo* info,
         const VkAllocationCallbacks* allocator, VkRenderPass* renderPass) {
     auto* device = findDevice(dispatchKey(handle));
@@ -177,6 +241,7 @@ VKAPI_ATTR VkResult VKAPI_CALL createRenderPass(VkDevice handle, const VkRenderP
         multiview = views->subpassCount && views->pViewMasks[0];
     }
     recordRenderPass(device, *renderPass, multiview);
+    recordSubpasses(device, *renderPass, info->attachmentCount, info->pAttachments, info->subpassCount, info->pSubpasses);
     return result;
 }
 
@@ -187,9 +252,11 @@ VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2(VkDevice handle, const VkRender
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     VkResult result = device->next.CreateRenderPass2(handle, info, allocator, renderPass);
-    if (result == VK_SUCCESS) {
-        recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    if (result != VK_SUCCESS) {
+        return result;
     }
+    recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    recordSubpasses(device, *renderPass, info->attachmentCount, info->pAttachments, info->subpassCount, info->pSubpasses);
     return result;
 }
 
@@ -200,9 +267,11 @@ VKAPI_ATTR VkResult VKAPI_CALL createRenderPass2KHR(VkDevice handle, const VkRen
         return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
     VkResult result = device->next.CreateRenderPass2KHR(handle, info, allocator, renderPass);
-    if (result == VK_SUCCESS) {
-        recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    if (result != VK_SUCCESS) {
+        return result;
     }
+    recordRenderPass(device, *renderPass, info->subpassCount && info->pSubpasses[0].viewMask);
+    recordSubpasses(device, *renderPass, info->attachmentCount, info->pAttachments, info->subpassCount, info->pSubpasses);
     return result;
 }
 
@@ -215,20 +284,51 @@ VKAPI_ATTR void VKAPI_CALL destroyRenderPass(VkDevice handle, VkRenderPass rende
     {
         std::lock_guard<std::mutex> guard(stateMutex);
         device->singleViewRenderPasses.erase(renderPass);
+        device->renderPassSubpasses.erase(renderPass);
     }
     device->next.DestroyRenderPass(handle, renderPass, allocator);
 }
 
 // vkCmdBeginRendering is not hooked, so draws inside dynamic rendering
 // never count as inside a single-view render pass.
-static void recordPassInstance(DeviceWrapper* device, VkCommandBuffer buffer, VkRenderPass renderPass) {
+static void recordPassInstance(DeviceWrapper* device, VkCommandBuffer buffer, const VkRenderPassBeginInfo* info) {
     std::lock_guard<std::mutex> guard(stateMutex);
     auto cb = device->commandBuffers.find(buffer);
     if (cb == device->commandBuffers.end()) {
         return;
     }
-    cb->second->recording.inRenderPass = true;
-    cb->second->recording.inSingleViewPass = device->singleViewRenderPasses.count(renderPass);
+    auto& recording = cb->second->recording;
+    recording.inRenderPass = true;
+    recording.inSingleViewPass = device->singleViewRenderPasses.count(info->renderPass);
+    if (!recording.captured) {
+        return;
+    }
+    recording.renderPass = info->renderPass;
+    recording.pass = ++device->passSerial;
+    recording.subpass = 0;
+    recording.subpassInfo.reset();
+    auto subpasses = device->renderPassSubpasses.find(info->renderPass);
+    if (subpasses != device->renderPassSubpasses.end() && !subpasses->second.empty()) {
+        recording.subpassInfo = subpasses->second[0];
+    }
+}
+
+static void recordNextSubpass(DeviceWrapper* device, VkCommandBuffer buffer) {
+    std::lock_guard<std::mutex> guard(stateMutex);
+    auto cb = device->commandBuffers.find(buffer);
+    if (cb == device->commandBuffers.end()) {
+        return;
+    }
+    auto& recording = cb->second->recording;
+    if (!recording.pass) {
+        return;
+    }
+    ++recording.subpass;
+    recording.subpassInfo.reset();
+    auto subpasses = device->renderPassSubpasses.find(recording.renderPass);
+    if (subpasses != device->renderPassSubpasses.end() && recording.subpass < subpasses->second.size()) {
+        recording.subpassInfo = subpasses->second[recording.subpass];
+    }
 }
 
 static std::vector<ArgsCopy> endPassInstance(DeviceWrapper* device, VkCommandBuffer buffer) {
@@ -240,6 +340,10 @@ static std::vector<ArgsCopy> endPassInstance(DeviceWrapper* device, VkCommandBuf
     }
     cb->second->recording.inRenderPass = false;
     cb->second->recording.inSingleViewPass = false;
+    cb->second->recording.renderPass = VK_NULL_HANDLE;
+    cb->second->recording.pass.reset();
+    cb->second->recording.subpass = 0;
+    cb->second->recording.subpassInfo.reset();
     copies.swap(cb->second->recording.argsCopies);
     return copies;
 }
@@ -250,7 +354,7 @@ VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass(VkCommandBuffer buffer, const VkRe
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, info->renderPass);
+    recordPassInstance(device, buffer, info);
     device->next.CmdBeginRenderPass(buffer, info, contents);
 }
 
@@ -260,7 +364,7 @@ VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2(VkCommandBuffer buffer, const VkR
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, info->renderPass);
+    recordPassInstance(device, buffer, info);
     device->next.CmdBeginRenderPass2(buffer, info, subpassBegin);
 }
 
@@ -270,8 +374,37 @@ VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2KHR(VkCommandBuffer buffer, const 
     if (!device) {
         return;
     }
-    recordPassInstance(device, buffer, info->renderPass);
+    recordPassInstance(device, buffer, info);
     device->next.CmdBeginRenderPass2KHR(buffer, info, subpassBegin);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass(VkCommandBuffer buffer, VkSubpassContents contents) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    recordNextSubpass(device, buffer);
+    device->next.CmdNextSubpass(buffer, contents);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass2(VkCommandBuffer buffer, const VkSubpassBeginInfo* subpassBegin,
+        const VkSubpassEndInfo* subpassEnd) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    recordNextSubpass(device, buffer);
+    device->next.CmdNextSubpass2(buffer, subpassBegin, subpassEnd);
+}
+
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass2KHR(VkCommandBuffer buffer, const VkSubpassBeginInfo* subpassBegin,
+        const VkSubpassEndInfo* subpassEnd) {
+    auto* device = findDevice(dispatchKey(buffer));
+    if (!device) {
+        return;
+    }
+    recordNextSubpass(device, buffer);
+    device->next.CmdNextSubpass2KHR(buffer, subpassBegin, subpassEnd);
 }
 
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass(VkCommandBuffer buffer) {

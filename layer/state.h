@@ -28,6 +28,7 @@ namespace ppt {
     X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR) \
     X(CreateRenderPass) X(CreateRenderPass2) X(CreateRenderPass2KHR) X(DestroyRenderPass) \
     X(CmdBeginRenderPass) X(CmdBeginRenderPass2) X(CmdBeginRenderPass2KHR) \
+    X(CmdNextSubpass) X(CmdNextSubpass2) X(CmdNextSubpass2KHR) \
     X(CmdEndRenderPass) X(CmdEndRenderPass2) X(CmdEndRenderPass2KHR) \
     X(CreateCommandPool) X(DeviceWaitIdle) X(CreateQueryPool) X(DestroyQueryPool) X(GetQueryPoolResults) \
     X(CmdResetQueryPool) X(CmdBeginQuery) X(CmdEndQuery) X(CmdBeginQueryIndexedEXT) X(CmdEndQueryIndexedEXT) \
@@ -66,6 +67,10 @@ struct InstanceWrapper {
         : handle(vkHandle), getProcAddr(vkGetProcAddr), next(vkNext) {}
 };
 
+struct SubpassInfo {
+    std::optional<uint32_t> samples;
+};
+
 struct DrawRecord {
     bool indexed = false;
     bool indirect = false;
@@ -82,6 +87,7 @@ struct DrawRecord {
     std::optional<uint32_t> querySlot;
     std::optional<uint64_t> visibleSamples;
     std::optional<uint32_t> argsSlot;
+    std::optional<SubpassInfo> subpassInfo;
     std::string label;
     std::string labelPath;
     std::string localLabel;
@@ -143,6 +149,10 @@ struct CommandBufferWrapper {
         bool drawsComplete = true;
         bool inRenderPass = false;
         bool inSingleViewPass = false;
+        VkRenderPass renderPass = VK_NULL_HANDLE;
+        std::optional<uint64_t> pass;
+        uint32_t subpass = 0;
+        std::optional<SubpassInfo> subpassInfo;
         bool appOcclusionActive = false;
         VkQueryPool queryPool = VK_NULL_HANDLE;
         uint32_t queryCapacity = 0;
@@ -166,6 +176,10 @@ struct CommandBufferWrapper {
             drawsComplete = true;
             inRenderPass = false;
             inSingleViewPass = false;
+            renderPass = VK_NULL_HANDLE;
+            pass.reset();
+            subpass = 0;
+            subpassInfo.reset();
             appOcclusionActive = false;
             queryPool = VK_NULL_HANDLE;
             queryCapacity = 0;
@@ -205,6 +219,8 @@ struct DeviceWrapper {
     // subpass takes one slot per view, so draws are measured only inside
     // instances of these render passes.
     std::unordered_set<VkRenderPass> singleViewRenderPasses;
+    std::unordered_map<VkRenderPass, std::vector<SubpassInfo>> renderPassSubpasses;
+    uint64_t passSerial = 0;
     bool occlusionQueryPrecise = false;
     uint64_t frame = 0;
     bool capturing = false;

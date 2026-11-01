@@ -97,6 +97,11 @@ static const CsvColumn kColumns[] = {
     {"draw_count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.drawCount); }},
     {"prims_arith", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.primitives); }},
     {"occl_samples", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.visibleSamples); }},
+    {"rp_samples", [](FILE* file, const CsvRow& row) {
+        if (row.draw.subpassInfo) {
+            writeOptional(file, row.draw.subpassInfo->samples);
+        }
+    }},
     {"label", [](FILE* file, const CsvRow& row) { writeText(file, row.draw.label); }},
     {"path", [](FILE* file, const CsvRow& row) { writeText(file, row.draw.labelPath); }},
 };

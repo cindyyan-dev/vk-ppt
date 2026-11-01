@@ -63,6 +63,11 @@ VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2(VkCommandBuffer buffer, const VkR
         const VkSubpassBeginInfo* subpassBegin);
 VKAPI_ATTR void VKAPI_CALL cmdBeginRenderPass2KHR(VkCommandBuffer buffer, const VkRenderPassBeginInfo* info,
         const VkSubpassBeginInfo* subpassBegin);
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass(VkCommandBuffer buffer, VkSubpassContents contents);
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass2(VkCommandBuffer buffer, const VkSubpassBeginInfo* subpassBegin,
+        const VkSubpassEndInfo* subpassEnd);
+VKAPI_ATTR void VKAPI_CALL cmdNextSubpass2KHR(VkCommandBuffer buffer, const VkSubpassBeginInfo* subpassBegin,
+        const VkSubpassEndInfo* subpassEnd);
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass(VkCommandBuffer buffer);
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd);
 VKAPI_ATTR void VKAPI_CALL cmdEndRenderPass2KHR(VkCommandBuffer buffer, const VkSubpassEndInfo* subpassEnd);

@@ -242,6 +242,9 @@ static DrawQuery recordDrawAndQuery(DeviceWrapper* device, VkCommandBuffer buffe
     draw.indexBuffer = recording.indexBuffer;
     draw.indexOffset = recording.indexOffset;
     draw.firstIndex = firstIndex;
+    if (recording.pass) {
+        draw.subpassInfo = recording.subpassInfo;
+    }
     if (!indirect) {
         draw.count = count;
         draw.instances = instanceCount;
