@@ -6,6 +6,8 @@ import re
 import subprocess
 import time
 
+from analysis import report
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(ROOT, "out")
 LAYER_NAME = "VK_LAYER_PPT_perdraw"
@@ -158,6 +160,13 @@ def cmd_capture(args):
         raise SystemExit("%d of %d captures failed" % (failed, args.count))
 
 
+def cmd_report(args):
+    labels = args.labels or ("unreal" if args.ue4_labels else None)
+    report.run_report(args.csv, pass_filter=args.pass_filter, filters=args.filter, group_by=args.group_by,
+                      order_by=args.order_by, target=args.target, top=args.top,
+                      label_format=labels, all_label_forms=args.ue4_labels)
+
+
 def main():
     p = argparse.ArgumentParser(prog="ppt.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -182,6 +191,21 @@ def main():
     s.add_argument("--count", type=int, default=1)
     s.add_argument("--interval", type=float, default=2.0)
     s.set_defaults(fn=cmd_capture)
+
+    s = sub.add_parser("report", help="rank meshes, draws or passes of captured CSVs by pixels per triangle")
+    s.add_argument("csv", nargs="+")
+    s.add_argument("--pass", dest="pass_filter", default=None,
+                   help="only draws whose label path contains the text; struct:<text> matches the render pass structure instead")
+    s.add_argument("--group-by", choices=report.GROUP_KEYS, default="mesh", help="one row per mesh (default), per draw or per pass")
+    s.add_argument("--order-by", default="wasted_triangle", metavar="COLUMN[:asc|:desc]",
+                   help="sort the rows (default wasted_triangle, descending); without a direction ppt and text sort ascending, other numbers descending")
+    s.add_argument("--filter", action="append", default=[], metavar='"COLUMN OP VALUE"',
+                   help="keep only draws that match, e.g. \"visible_pixels=0\", \"mesh~SM_Fence*\"; op = != < <= > >= ~ !~; repeat to combine")
+    s.add_argument("--target", type=float, default=1.0, help="target PPT that wasted_triangle compares against (default 1)")
+    s.add_argument("--top", type=int, default=40, help="rows to show (default 40)")
+    s.add_argument("--labels", help="label format: a built-in name (unreal, generic) or a .config file; chosen from the labels when omitted")
+    s.add_argument("--ue4-labels", action="store_true", help="Unreal 5.4 and earlier: read a bare `<material> <mesh>` label as a single-instance mesh")
+    s.set_defaults(fn=cmd_report)
 
     args = p.parse_args()
     args.fn(args)
