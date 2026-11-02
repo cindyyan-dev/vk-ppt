@@ -97,9 +97,31 @@ static const CsvColumn kColumns[] = {
     {"draw_count", [](FILE* file, const CsvRow& row) { std::fprintf(file, "%u", row.draw.drawCount); }},
     {"prims_arith", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.primitives); }},
     {"occl_samples", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.visibleSamples); }},
+    {"rp", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.pass); }},
+    {"subpass", [](FILE* file, const CsvRow& row) { writeOptional(file, row.draw.subpass); }},
+    {"rp_colors", [](FILE* file, const CsvRow& row) {
+        if (row.draw.subpassInfo) {
+            std::fprintf(file, "%" PRIu32, row.draw.subpassInfo->colors);
+        }
+    }},
+    {"rp_depth", [](FILE* file, const CsvRow& row) {
+        if (row.draw.subpassInfo) {
+            std::fputc(row.draw.subpassInfo->depth ? '1' : '0', file);
+        }
+    }},
     {"rp_samples", [](FILE* file, const CsvRow& row) {
         if (row.draw.subpassInfo) {
             writeOptional(file, row.draw.subpassInfo->samples);
+        }
+    }},
+    {"rp_w", [](FILE* file, const CsvRow& row) {
+        if (row.draw.extent) {
+            std::fprintf(file, "%" PRIu32, row.draw.extent->width);
+        }
+    }},
+    {"rp_h", [](FILE* file, const CsvRow& row) {
+        if (row.draw.extent) {
+            std::fprintf(file, "%" PRIu32, row.draw.extent->height);
         }
     }},
     {"label", [](FILE* file, const CsvRow& row) { writeText(file, row.draw.label); }},

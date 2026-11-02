@@ -68,6 +68,8 @@ struct InstanceWrapper {
 };
 
 struct SubpassInfo {
+    uint32_t colors = 0;
+    bool depth = false;
     std::optional<uint32_t> samples;
 };
 
@@ -87,7 +89,10 @@ struct DrawRecord {
     std::optional<uint32_t> querySlot;
     std::optional<uint64_t> visibleSamples;
     std::optional<uint32_t> argsSlot;
+    std::optional<uint64_t> pass;
+    std::optional<uint32_t> subpass;
     std::optional<SubpassInfo> subpassInfo;
+    std::optional<VkExtent2D> extent;
     std::string label;
     std::string labelPath;
     std::string localLabel;
@@ -153,6 +158,7 @@ struct CommandBufferWrapper {
         std::optional<uint64_t> pass;
         uint32_t subpass = 0;
         std::optional<SubpassInfo> subpassInfo;
+        std::optional<VkExtent2D> extent;
         bool appOcclusionActive = false;
         VkQueryPool queryPool = VK_NULL_HANDLE;
         uint32_t queryCapacity = 0;
@@ -180,6 +186,7 @@ struct CommandBufferWrapper {
             pass.reset();
             subpass = 0;
             subpassInfo.reset();
+            extent.reset();
             appOcclusionActive = false;
             queryPool = VK_NULL_HANDLE;
             queryCapacity = 0;

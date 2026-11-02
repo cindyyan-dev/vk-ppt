@@ -193,10 +193,12 @@ static SubpassInfo subpassInfo(const Subpass& subpass, uint32_t attachmentCount,
         if (attachment == VK_ATTACHMENT_UNUSED) {
             continue;
         }
+        ++info.colors;
         use(attachment);
     }
     uint32_t depth = subpass.pDepthStencilAttachment ? subpass.pDepthStencilAttachment->attachment : VK_ATTACHMENT_UNUSED;
-    if (depth != VK_ATTACHMENT_UNUSED) {
+    info.depth = depth != VK_ATTACHMENT_UNUSED;
+    if (info.depth) {
         use(depth);
     }
     info.samples = rasterizationSamples(subpass);
@@ -218,7 +220,7 @@ static void recordSubpasses(DeviceWrapper* device, VkRenderPass renderPass, uint
         std::lock_guard<std::mutex> guard(stateMutex);
         device->renderPassSubpasses[renderPass] = std::move(infos);
     } catch (const std::bad_alloc&) {
-        // Out of memory: the subpasses are not kept, so rp_samples stays empty.
+        // Out of memory: the subpasses are not kept, so rp_colors, rp_depth and rp_samples stay empty.
     }
 }
 
@@ -311,6 +313,7 @@ static void recordPassInstance(DeviceWrapper* device, VkCommandBuffer buffer, co
     if (subpasses != device->renderPassSubpasses.end() && !subpasses->second.empty()) {
         recording.subpassInfo = subpasses->second[0];
     }
+    recording.extent = info->renderArea.extent;
 }
 
 static void recordNextSubpass(DeviceWrapper* device, VkCommandBuffer buffer) {
@@ -344,6 +347,7 @@ static std::vector<ArgsCopy> endPassInstance(DeviceWrapper* device, VkCommandBuf
     cb->second->recording.pass.reset();
     cb->second->recording.subpass = 0;
     cb->second->recording.subpassInfo.reset();
+    cb->second->recording.extent.reset();
     copies.swap(cb->second->recording.argsCopies);
     return copies;
 }
