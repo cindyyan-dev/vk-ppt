@@ -77,6 +77,11 @@ class Draw:
             return None
         return max(0.0, self.triangles - self.visible_pixels / target)
 
+    def wasted_percent(self, target):
+        if not self.has_ppt:
+            return None
+        return 100.0 * self.wasted_triangle(target) / self.triangles
+
 
 def load(path, fmt=None, all_forms=False):
     with open(path, newline="", encoding="utf-8") as f:
@@ -92,6 +97,7 @@ def draw_value(r, name, target):
         "visible_pixels": lambda: r.visible_pixels,
         "ppt": r.ppt,
         "wasted_triangle": lambda: r.wasted_triangle(target),
+        "wasted_percent": lambda: r.wasted_percent(target),
         "pass": lambda: r.pass_name,
         "mesh": lambda: r.mesh,
         "material": lambda: r.material or "",
@@ -184,6 +190,8 @@ class Group:
             return self.visible_pixels
         if name == "wasted_triangle":
             return self.wasted
+        if name == "wasted_percent":
+            return 100.0 * self.wasted / self.triangles if self.triangles else None
         if name == "ppt":
             return min(self.ppts) if self.ppts else None
         if name in ("mesh", "pass"):
@@ -201,7 +209,7 @@ def group(rows, keyfn, target):
     return list(groups.values())
 
 
-GROUP_ORDER_COLUMNS = ("wasted_triangle", "triangles", "visible_pixels", "draws", "ppt")
+GROUP_ORDER_COLUMNS = ("wasted_triangle", "wasted_percent", "triangles", "visible_pixels", "draws", "ppt")
 
 
 def parse_order(text, group_by):
@@ -247,6 +255,10 @@ def fmt_wasted(x):
     return "-" if x is None else "%.0f" % x
 
 
+def fmt_percent(x):
+    return "-" if x is None else "%.0f%%" % x
+
+
 def summary_lines(rows, sel, opts):
     target = opts["target"]
     frames = sorted(set((r.file, r.frame) for r in rows))
@@ -260,8 +272,9 @@ def summary_lines(rows, sel, opts):
     tris = sum(r.triangles for r in ppt)
     px = sum(r.visible_pixels for r in ppt)
     wasted = sum(r.wasted_triangle(target) for r in ppt)
-    lines.append("selected: %d draws, %d triangles, %.0f visible pixels, PPT %s overall, wasted_triangle %.0f"
-                 % (len(sel), tris, px, fmt_ppt(px / tris if tris else None), wasted))
+    lines.append("selected: %d draws, %d triangles, %.0f visible pixels, PPT %s overall, wasted_triangle %.0f (%s)"
+                 % (len(sel), tris, px, fmt_ppt(px / tris if tris else None), wasted,
+                    fmt_percent(100.0 * wasted / tris if tris else None)))
     lines.append("draws with visible pixels: %d, of which PPT below %g: %d"
                  % (len(shown), target, sum(1 for r in shown if r.ppt() < target)))
     lines.append("draws with 0 visible pixels: %d (%d triangles), all counted in wasted_triangle (--filter visible_pixels=0 lists them)"
@@ -306,13 +319,13 @@ def table_lines(sel, opts):
         except KeyError:
             raise SystemExit("--order-by %s: no such column" % name)
         lines += ["By draw (%d draws), ordered by %s %s" % (len(rows), name, direction), ""]
-        lines.append("| %sseq | pass | mesh | material | inst | triangles | visible_pixels | ppt | wasted_triangle |" % ("frame | " if multi else ""))
-        lines.append("|%s---:|---|---|---|---:|---:|---:|---:|---:|" % ("---:|" if multi else ""))
+        lines.append("| %sseq | pass | mesh | material | inst | triangles | visible_pixels | ppt | wasted_triangle | wasted_percent |" % ("frame | " if multi else ""))
+        lines.append("|%s---:|---|---|---|---:|---:|---:|---:|---:|---:|" % ("---:|" if multi else ""))
         for r in rows[:top]:
-            lines.append("| %s%d | %s | %s | %s | %d | %d | %.0f | %s | %s |" % (
+            lines.append("| %s%d | %s | %s | %s | %d | %d | %.0f | %s | %s | %s |" % (
                 ("%d | " % r.frame) if multi else "", r.seq, r.pass_name, r.mesh, r.material or "",
                 r.instances or r.label_instances or 0, r.triangles, r.visible_pixels, fmt_ppt(r.ppt()),
-                fmt_wasted(r.wasted_triangle(target))))
+                fmt_wasted(r.wasted_triangle(target)), fmt_percent(r.wasted_percent(target))))
     else:
         keyfn = (lambda r: r.mesh) if group_by == "mesh" else (lambda r: r.pass_name)
         groups, direction = sort_rows(group(sel, keyfn, target), lambda g: g.value(name), name, direction,
@@ -320,18 +333,19 @@ def table_lines(sel, opts):
         lines += ["By %s (%d rows), ordered by %s %s; ppt lists the draws' values, highest first"
                   % (group_by, len(groups), name, direction), ""]
         if group_by == "mesh":
-            lines.append("| wasted_triangle | triangles | visible_pixels | draws | ppt | passes | mesh | materials | note |")
-            lines.append("|---:|---:|---:|---:|---|---|---|---|---|")
+            lines.append("| wasted_triangle | wasted_percent | triangles | visible_pixels | draws | ppt | passes | mesh | materials | note |")
+            lines.append("|---:|---:|---:|---:|---:|---|---|---|---|---|")
             for g in groups[:top]:
-                lines.append("| %.0f | %d | %.0f | %d | %s | %s | %s | %s | %s |" % (
-                    g.wasted, g.triangles, g.visible_pixels, g.draws, fmt_ppt_list(g.ppts), ", ".join(g.passes),
-                    g.key, ", ".join(g.materials[:3]), group_note(g)))
+                lines.append("| %.0f | %s | %d | %.0f | %d | %s | %s | %s | %s | %s |" % (
+                    g.wasted, fmt_percent(g.value("wasted_percent")), g.triangles, g.visible_pixels, g.draws,
+                    fmt_ppt_list(g.ppts), ", ".join(g.passes), g.key, ", ".join(g.materials[:3]), group_note(g)))
         else:
-            lines.append("| wasted_triangle | triangles | visible_pixels | draws | ppt | pass | note |")
-            lines.append("|---:|---:|---:|---:|---|---|---|")
+            lines.append("| wasted_triangle | wasted_percent | triangles | visible_pixels | draws | ppt | pass | note |")
+            lines.append("|---:|---:|---:|---:|---:|---|---|---|")
             for g in groups[:top]:
-                lines.append("| %.0f | %d | %.0f | %d | %s | %s | %s |" % (
-                    g.wasted, g.triangles, g.visible_pixels, g.draws, fmt_ppt_list(g.ppts), g.key, group_note(g)))
+                lines.append("| %.0f | %s | %d | %.0f | %d | %s | %s | %s |" % (
+                    g.wasted, fmt_percent(g.value("wasted_percent")), g.triangles, g.visible_pixels, g.draws,
+                    fmt_ppt_list(g.ppts), g.key, group_note(g)))
     lines.append("")
     return lines
 

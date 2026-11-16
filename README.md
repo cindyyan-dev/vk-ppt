@@ -76,9 +76,10 @@ python ppt.py report capture.csv [options]
 
 --group-by mesh|draw|pass       one row per mesh (default), per draw or per pass
 --order-by COLUMN[:asc|:desc]   sort the rows, largest first except ppt; COLUMN is
-                                wasted_triangle (default), triangles, visible_pixels,
-                                draws or ppt
+                                wasted_triangle (default), wasted_percent, triangles,
+                                visible_pixels, draws or ppt
 --filter "COLUMN OP VALUE"      keep only the draws that match, e.g. "pass~BasePass";
                                 OP is = != < <= > >= ~ !~; repeat to combine
---target PPT                    the PPT that wasted_triangle compares against (default 1)
+--target PPT                    the PPT that wasted_triangle and wasted_percent
+                                compare against (default 1)
 ```

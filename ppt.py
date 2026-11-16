@@ -201,7 +201,7 @@ def main():
                    help="sort the rows (default wasted_triangle, descending); without a direction ppt and text sort ascending, other numbers descending")
     s.add_argument("--filter", action="append", default=[], metavar='"COLUMN OP VALUE"',
                    help="keep only draws that match, e.g. \"visible_pixels=0\", \"mesh~SM_Fence*\"; op = != < <= > >= ~ !~; repeat to combine")
-    s.add_argument("--target", type=float, default=1.0, help="target PPT that wasted_triangle compares against (default 1)")
+    s.add_argument("--target", type=float, default=1.0, help="target PPT that wasted_triangle and wasted_percent compare against (default 1)")
     s.add_argument("--top", type=int, default=40, help="rows to show (default 40)")
     s.add_argument("--labels", help="label format: a built-in name (unreal, generic) or a .config file; chosen from the labels when omitted")
     s.add_argument("--ue4-labels", action="store_true", help="Unreal 5.4 and earlier: read a bare `<material> <mesh>` label as a single-instance mesh")
