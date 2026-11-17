@@ -83,3 +83,5 @@ python ppt.py report capture.csv [options]
 --target PPT                    the PPT that wasted_triangle and wasted_percent
                                 compare against (default 1)
 ```
+
+See [Best practice](docs/best-practice.md) for how to use these in a real performance optimization case.
